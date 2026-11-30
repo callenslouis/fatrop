@@ -1,0 +1,5 @@
+# build tree of this separate CMake project
+build/
+# full-precision solution dumps (about 26 MB, only used for bitwise comparisons; their md5 sums are in
+# runs/solution_dumps.md5, regenerate with CI_DUMP_SOLUTIONS=1, see REPORT.md)
+runs/**/*_solutions.txt

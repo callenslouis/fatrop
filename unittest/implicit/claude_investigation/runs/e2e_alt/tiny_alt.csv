@@ -1,0 +1,4 @@
+problem,seed,status,reps_per_kernel,t_expl_orig,t_reform_orig,t_accel_orig,t_impl_orig,lu_reform_orig,lu_accel_orig,t_expl_cpopt,t_reform_cpopt,t_accel_cpopt,t_impl_cpopt,lu_reform_cpopt,lu_accel_cpopt
+0,1,ok,10,45870,71427,85380,101612,17863,18471,49481,71412,68230,102321,10675,15587
+1,2,ok,10,115898,152792,134820,205090,75382,63436,103539,121774,148463,239825,47660,53168
+2,3,flag,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1

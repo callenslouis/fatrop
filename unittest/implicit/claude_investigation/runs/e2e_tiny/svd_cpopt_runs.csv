@@ -1,0 +1,4 @@
+problem,seed,sampler,kappa_target,K,nu,nx,ng,ng_ineq,nz,nv,condD_k0,condD_max,sminD_min,rankD_impl_min,rankD_full,status,ret_expl,ret_reform,ret_accel,ret_impl,t_expl,t_reform,t_accel,t_impl,tmin_expl,tmin_reform,tmin_accel,tmin_impl,lu_reform,lu_accel,diff_impl,diff_accel,kkt_size,ref_resid,err_reform,err_accel,err_impl,kkt_n,kkt_m,kkt_npos,kkt_nneg,kkt_nzero,kkt_cond
+0,1,uniform,1,5,7,24,3,18,5,7,8.40442,11.4528,0.201469,5,1,ok,0,0,0,0,82462,72475,126683,95827,34813,50356,53848,69240,12379,58236,3.45293e-10,2.4726e-10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
+1,2,uniform,1,2,27,26,22,24,0,12,-1,0,inf,0,1,ok,0,0,0,0,84961,98841,104419,129329,67593,83115,91374,106321,39652,39820,3.01286e-13,4.07757e-13,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
+2,3,uniform,1,8,0,40,20,6,27,6,2.41654,2.52134,1.57417,6,1,flag,2,0,0,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1

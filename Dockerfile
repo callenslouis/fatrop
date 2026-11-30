@@ -68,9 +68,23 @@ RUN apt-get update && apt-get install -y \
     pybind11-dev \
     && rm -rf /var/lib/apt/lists/*
 
+# Dependencies of unittest/implicit/claude_investigation (separate CMake project, see its REPORT.md):
+# Eigen (benchmark copies, dense reference solutions), sparse LU codes for the Q2 microbenchmark (SuiteSparse
+# UMFPACK/KLU, SuperLU, sequential MUMPS) and numpy for the analysis scripts.
+RUN apt-get update && apt-get install -y \
+    libeigen3-dev \
+    libsuitesparse-dev \
+    libsuperlu-dev \
+    libmumps-seq-dev \
+    python3-numpy \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN cmake --version
 
 # Build and install BLASFEO
+# NOTE: the cp_opt kernel and the optimized blocked LU in unittest/implicit/claude_investigation/cpopt reproduce the
+# rounding of this BLASFEO build bit for bit (measured with cpopt/gead_probe.cpp and cpopt/trsm_probe.cpp on commit
+# fb39d77a8c2d87805d38d41635a1402b5bcb9e18, TARGET=X64_AUTOMATIC). With another commit or target, rerun those probes.
 RUN git clone https://github.com/giaf/blasfeo.git && \
     mkdir blasfeo/build && cd blasfeo/build && \
     cmake .. \
