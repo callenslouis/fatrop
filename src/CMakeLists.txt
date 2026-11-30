@@ -1,6 +1,9 @@
 # Define source files for the fatrop library
 set(FATROP_SOURCES
     linear_algebra/lu_factorization.cpp
+    linear_algebra/lu_cp_kernel.cpp
+    linear_algebra/trsm_rlnn.cpp
+    linear_algebra/trsm_runu.cpp
     linear_algebra/vector.cpp
     ocp/aug_system_solver.cpp
     ocp/dims.cpp
@@ -32,6 +35,10 @@ set(FATROP_SOURCES
     ip_algorithm/ip_mu_update.cpp
     ip_algorithm/ip_utils.cpp
 )
+
+# The complete-pivoting LU kernel and the dtrsm_rlnn / dtrsm_runu implementations reproduce the rounding of the routines they replace
+# with explicit fma operations, so the compiler must not contract other multiply-adds in these files
+set_source_files_properties(linear_algebra/lu_cp_kernel.cpp linear_algebra/trsm_rlnn.cpp linear_algebra/trsm_runu.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 
 # Create the fatrop shared library
 add_library(fatrop SHARED ${FATROP_SOURCES})

@@ -1,0 +1,7 @@
+# name K nx nu nz nv ng ng_ineq rankD   (medium stages: nx = 30)
+Am 20 30 5 20 20 3 5 -1
+Bm 20 30 5 20 15 3 5 -1
+Cm 20 30 10 15 20 1 10 -1
+Dm 20 30 5 20 20 3 5 15
+Em 20 30 5 30 30 3 5 -1
+Fm 20 30 5 30 25 3 5 -1

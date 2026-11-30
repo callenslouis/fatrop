@@ -248,6 +248,11 @@ namespace fatrop
                   dj);
     }
 
+    // vectorized blasfeo_dtrsm_rlnn with identical results (src/linear_algebra/trsm_rlnn.cpp); BLASFEO only has the
+    // scalar reference implementation of this routine
+    void fatrop_dtrsm_rlnn(int m, int n, double alpha, MAT *sA, int ai, int aj, MAT *sB, int bi, int bj, MAT *sD,
+                           int di, int dj);
+
     static inline void blasfeo_trsm_rlnn_wrap(int m, int n, Scalar alpha, const MAT *sA, int ai,
                                               int aj, const MAT *sB, int bi, int bj, MAT *sD,
                                               int di, int dj)
@@ -258,8 +263,8 @@ namespace fatrop
         fatrop_dbg_assert(ai + m <= sA->m && aj + m <= sA->n && bi + m <= sB->m &&
                           bj + n <= sB->n && di + m <= sD->m && dj + n <= sD->n &&
                           "Submatrices must fit within matrix dimensions");
-        TRSM_RLNN(m, n, alpha, const_cast<MAT *>(sA), ai, aj, const_cast<MAT *>(sB), bi, bj, sD, di,
-                  dj);
+        fatrop_dtrsm_rlnn(m, n, alpha, const_cast<MAT *>(sA), ai, aj, const_cast<MAT *>(sB), bi, bj, sD, di,
+                          dj);
     }
 
     static inline void blasfeo_trsm_runn_wrap(int m, int n, Scalar alpha, const MAT *sA, int ai,
@@ -290,6 +295,13 @@ namespace fatrop
                   dj);
     }
     
+    // vectorized blasfeo_dtrsm_runu with identical results for alpha = 1 (src/linear_algebra/trsm_runu.cpp); BLASFEO
+    // only has the scalar reference implementation of this routine
+    void fatrop_dtrsm_runu(int m, int n, double alpha, MAT *sA, int ai, int aj, MAT *sB, int bi, int bj, MAT *sD,
+                           int di, int dj);
+    // the same solve on a column-major m x n matrix X (leading dimension ldx), U = unit upper triangle of A at (ai, aj)
+    void fatrop_trsm_runu_colmajor(int m, int n, const MAT *sA, int ai, int aj, double *X, int ldx);
+
     static inline void blasfeo_trsm_runu_wrap(int m, int n, Scalar alpha, const MAT *sA, int ai,
                                               int aj, const MAT *sB, int bi, int bj, MAT *sD,
                                               int di, int dj)
@@ -300,8 +312,8 @@ namespace fatrop
         fatrop_dbg_assert(ai + m <= sA->m && aj + m <= sA->n && bi + m <= sB->m &&
                           bj + n <= sB->n && di + m <= sD->m && dj + n <= sD->n &&
                           "Submatrices must fit within matrix dimensions");
-        TRSM_RUNU(m, n, alpha, const_cast<MAT *>(sA), ai, aj, const_cast<MAT *>(sB), bi, bj, sD, di,
-                  dj);
+        fatrop_dtrsm_runu(m, n, alpha, const_cast<MAT *>(sA), ai, aj, const_cast<MAT *>(sB), bi, bj, sD, di,
+                          dj);
     }
 
     static inline void blasfeo_trsm_llnu_wrap(int m, int n, Scalar alpha, const MAT *sA, int ai,

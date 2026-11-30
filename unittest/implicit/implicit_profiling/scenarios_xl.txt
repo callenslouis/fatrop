@@ -1,0 +1,4 @@
+# name K nx nu nz nv ng ng_ineq rankD   (extra large stages: nx = 100)
+AX 20 100 20 80 80 5 10 -1
+BX 20 100 20 80 60 5 10 -1
+EX 20 100 20 100 100 5 10 -1

@@ -70,13 +70,15 @@ RUN apt-get update && apt-get install -y \
 
 # Dependencies of unittest/implicit/claude_investigation (separate CMake project, see its REPORT.md):
 # Eigen (benchmark copies, dense reference solutions), sparse LU codes for the Q2 microbenchmark (SuiteSparse
-# UMFPACK/KLU, SuperLU, sequential MUMPS) and numpy for the analysis scripts.
+# UMFPACK/KLU, SuperLU, sequential MUMPS) and numpy for the analysis scripts; valgrind (callgrind) for the profiling in
+# unittest/implicit/implicit_profiling.
 RUN apt-get update && apt-get install -y \
     libeigen3-dev \
     libsuitesparse-dev \
     libsuperlu-dev \
     libmumps-seq-dev \
     python3-numpy \
+    valgrind \
     && rm -rf /var/lib/apt/lists/*
 
 RUN cmake --version

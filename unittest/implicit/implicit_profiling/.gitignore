@@ -1,0 +1,21 @@
+build/
+baseline/
+runs/**/*_solution.txt
+build_dbg/
+runs/**/*_solutions.txt
+runs/**/*.out
+runs/**/tree_*.txt
+# results: only the data behind the report's final tables are tracked; the other run directories (intermediate steps,
+# superseded runs, debugging, one-off checks) stay local and can be regenerated with the scripts (see REPORT.md)
+runs/*
+!runs/final3/
+!runs/allsolvers_timing/
+!runs/base_prof_final2/
+!runs/cur_prof_final3/
+!runs/allsolvers3/
+!runs/final3_summary.md
+!runs/allsolvers_timing_summary.md
+!runs/solution_dumps.md5
+runs/**/*_solution.txt
+runs/**/*_solutions.txt
+runs/**/*.out

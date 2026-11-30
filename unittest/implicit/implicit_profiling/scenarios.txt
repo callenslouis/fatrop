@@ -1,0 +1,7 @@
+# name K nx nu nz nv ng ng_ineq rankD   (D is nv x nz; rankD = -1: full rank)
+A 20 60 10 40 40 5 10 -1
+B 20 60 10 40 30 5 10 -1
+C 20 60 20 30 40 2 20 -1
+D 20 60 10 40 40 5 10 30
+E 20 60 10 60 60 5 10 -1
+F 20 60 10 60 50 5 10 -1

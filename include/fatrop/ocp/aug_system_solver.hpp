@@ -410,6 +410,9 @@ namespace fatrop
         bool increased_accuracy = true;
         Index nb_of_dynamics_constraints = -1; // default value -1, nx will be used in this case
         Index nb_of_zk_vars = -1; // default value -1, nx will be used in this case
+        // work space of fatrop_lu_fact_blocked_transposed (bottom rows)
+        std::vector<Index> bottom_perm;
+        std::vector<double> bottom_rows;
 
         private:
     };
@@ -743,6 +746,10 @@ namespace fatrop
         std::chrono::nanoseconds duration_decomp_scale2 = std::chrono::nanoseconds(0);
         std::chrono::nanoseconds duration_decomp_permutation = std::chrono::nanoseconds(0);
         std::chrono::nanoseconds duration_decomp_store = std::chrono::nanoseconds(0);
+        // structured stages of PreProcess (only with PROFILE): 0 BAbt transformation, 1 implicit equations -> path
+        // constraints, 2 P_r^T on BAbt (r == nz), 3 saving matrices, 4 RSQrqt[k+1], 5 FuFx[k] -> GuGx[k],
+        // 6 BAbt[k+1] and FuFx[k+1] rows, 7 Gg_eqt[k+1] rows, 8 states -> controls (TreatStatesAsInputs), 9 FuFx width
+        std::chrono::nanoseconds duration_structured[10] = {};
         std::chrono::nanoseconds duration_preprocess_info = std::chrono::nanoseconds(0);
         std::chrono::nanoseconds duration_preprocess_modify_rhs = std::chrono::nanoseconds(0);
         std::chrono::nanoseconds duration_solve = std::chrono::nanoseconds(0);
@@ -787,6 +794,12 @@ namespace fatrop
         // take last (nx_next - rank) columns (or rows) and insert them after
         // the first nu_next columns (or rows) of A, while shifting all
         // remaining columns (or rows) to the end of A
+        // structured stages with new controls: permute the implicit state rows / columns of A (starting at row /
+        // column N) by state_perm, add the U1U2t contribution of y1 to y2 and store them as [y2; y1]
+        void PermuteUpdateStateRows(MatRealAllocated &A, Index N, Index nz, Index r, Index w, const MatRealAllocated &U1U2t);
+        void PermuteUpdateStateCols(MatRealAllocated &A, Index N, Index nz, Index r, Index h, const MatRealAllocated &U1U2t);
+        std::vector<Index> state_perm;
+        std::vector<Index> col_perm; // column permutations of BAbt in the structured preprocessing
         void TreatStatesAsInputs(Index nu_next, Index nx_next, Index rank, 
                                  MatRealAllocated& A, bool rows=false);
 
