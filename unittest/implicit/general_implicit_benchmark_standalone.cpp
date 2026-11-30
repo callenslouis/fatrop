@@ -40,6 +40,16 @@ class BenchmarkManager
 // protected:
 public:
     bool full_rank = true;
+    // The dense matrices full_matrix_jacobian_*, full_matrix_hessian_* and full_kkt_matrix_* are not used by the
+    // benchmark (they are only for inspecting the problems). Their size grows quadratically with the problem size
+    // ((number of primal variables + constraints)^2 per solver) and allocating, zeroing and filling them was more than
+    // half of the setup time, so they are only built when this is set.
+    bool assemble_full_matrices = false;
+    // ranges of the random dimensions: horizon K in [K_min, K_max], the other dimensions up to max_dim (the defaults
+    // draw the random numbers exactly as before, so they generate the same problems)
+    int K_min = 2;
+    int K_max = 11;
+    int max_dim = 30;
     bool constant_dimensions = true;
     bool use_generalization = USE_GENERALIZATION;
     ImplicitMode implicit_mode = ImplicitMode::varying_implicit;
@@ -210,8 +220,8 @@ public:
 
     int GetRandomGeneralizedDimensions(){
         if (!constant_dimensions){ throw std::runtime_error("Invalid settings for Generalized Dimensions");}
-        int max_val = 30;
-        K = rand() % 10 + 2;
+        int max_val = max_dim;
+        K = rand() % (K_max - K_min + 1) + K_min;
         nz = RandomVector(K, 0, max_val);
         nz[K-1] = 0;
         std::vector<Index> ng_true = RandomVector(K, 0, max_val);
@@ -262,9 +272,9 @@ public:
         dims_expl.emplace(ProblemDims{K, nu, nx, ng, ng_ineq});
         info_expl.emplace(ProblemInfo(dims_expl.value()));
         jacobian_expl.emplace(Jacobian<OcpType>(dims_expl.value()));
-        full_matrix_jacobian_expl.emplace(info_expl->number_of_eq_constraints, info_expl->number_of_primal_variables);
+        if (assemble_full_matrices) full_matrix_jacobian_expl.emplace(info_expl->number_of_eq_constraints, info_expl->number_of_primal_variables);
         hessian_expl.emplace(Hessian<OcpType>(dims_expl.value()));
-        full_matrix_hessian_expl.emplace(info_expl->number_of_primal_variables, info_expl->number_of_primal_variables);
+        if (assemble_full_matrices) full_matrix_hessian_expl.emplace(info_expl->number_of_primal_variables, info_expl->number_of_primal_variables);
         x_expl.emplace(info_expl->number_of_primal_variables);
         mult_expl.emplace(info_expl->number_of_eq_constraints);
         rhs_x_expl.emplace(info_expl->number_of_primal_variables);
@@ -272,7 +282,7 @@ public:
         D_x_expl.emplace(info_expl->number_of_primal_variables);
         D_s_expl.emplace(info_expl->number_of_slack_variables);
         D_eq_expl.emplace(info_expl->number_of_g_eq_path);
-        full_kkt_matrix_expl.emplace(info_expl->number_of_primal_variables + info_expl->number_of_eq_constraints,
+        if (assemble_full_matrices) full_kkt_matrix_expl.emplace(info_expl->number_of_primal_variables + info_expl->number_of_eq_constraints,
                              info_expl->number_of_primal_variables + info_expl->number_of_eq_constraints);
         solver_expl.emplace(AugSystemSolver<OcpType>(info_expl.value()));
     }
@@ -293,9 +303,9 @@ public:
         dims_reform.emplace(ProblemDims{K, nu_reform, nx, ng_reform, ng_ineq});
         info_reform.emplace(ProblemInfo(dims_reform.value()));
         jacobian_reform.emplace(Jacobian<OcpType>(dims_reform.value()));
-        full_matrix_jacobian_reform.emplace(info_reform->number_of_eq_constraints, info_reform->number_of_primal_variables);
+        if (assemble_full_matrices) full_matrix_jacobian_reform.emplace(info_reform->number_of_eq_constraints, info_reform->number_of_primal_variables);
         hessian_reform.emplace(Hessian<OcpType>(dims_reform.value()));
-        full_matrix_hessian_reform.emplace(info_reform->number_of_primal_variables, info_reform->number_of_primal_variables);
+        if (assemble_full_matrices) full_matrix_hessian_reform.emplace(info_reform->number_of_primal_variables, info_reform->number_of_primal_variables);
         x_reform.emplace(info_reform->number_of_primal_variables);
         mult_reform.emplace(info_reform->number_of_eq_constraints);
         rhs_x_reform.emplace(info_reform->number_of_primal_variables);
@@ -303,7 +313,7 @@ public:
         D_x_reform.emplace(info_reform->number_of_primal_variables);
         D_s_reform.emplace(info_reform->number_of_slack_variables);
         D_eq_reform.emplace(info_reform->number_of_g_eq_path);
-        full_kkt_matrix_reform.emplace(info_reform->number_of_primal_variables + info_reform->number_of_eq_constraints,
+        if (assemble_full_matrices) full_kkt_matrix_reform.emplace(info_reform->number_of_primal_variables + info_reform->number_of_eq_constraints,
                              info_reform->number_of_primal_variables + info_reform->number_of_eq_constraints);
         solver_reform.emplace(AugSystemSolver<OcpType>(info_reform.value()));
     }
@@ -325,10 +335,10 @@ public:
         info_accel.emplace(ProblemInfo(dims_accel.value()));
         jacobian_accel.emplace(Jacobian<AcceleratedOcpType>(dims_accel.value()));
         // jacobian_accel.emplace(Jacobian<OcpType>(dims_accel.value()));
-        full_matrix_jacobian_accel.emplace(info_accel->number_of_eq_constraints, info_accel->number_of_primal_variables);
+        if (assemble_full_matrices) full_matrix_jacobian_accel.emplace(info_accel->number_of_eq_constraints, info_accel->number_of_primal_variables);
         hessian_accel.emplace(Hessian<AcceleratedOcpType>(dims_accel.value()));
         // hessian_accel.emplace(Hessian<OcpType>(dims_accel.value()));
-        full_matrix_hessian_accel.emplace(info_accel->number_of_primal_variables, info_accel->number_of_primal_variables);
+        if (assemble_full_matrices) full_matrix_hessian_accel.emplace(info_accel->number_of_primal_variables, info_accel->number_of_primal_variables);
         x_accel.emplace(info_accel->number_of_primal_variables);
         mult_accel.emplace(info_accel->number_of_eq_constraints);
         rhs_x_accel.emplace(info_accel->number_of_primal_variables);
@@ -336,7 +346,7 @@ public:
         D_x_accel.emplace(info_accel->number_of_primal_variables);
         D_s_accel.emplace(info_accel->number_of_slack_variables);
         D_eq_accel.emplace(info_accel->number_of_g_eq_path);
-        full_kkt_matrix_accel.emplace(info_accel->number_of_primal_variables + info_accel->number_of_eq_constraints,
+        if (assemble_full_matrices) full_kkt_matrix_accel.emplace(info_accel->number_of_primal_variables + info_accel->number_of_eq_constraints,
                              info_accel->number_of_primal_variables + info_accel->number_of_eq_constraints);
         solver_accel.emplace(AugSystemSolver<AcceleratedOcpType>(info_accel.value()));
         // solver_accel.emplace(AugSystemSolver<OcpType>(info_accel.value()));
@@ -357,8 +367,8 @@ public:
         info_impl.emplace(ProblemInfo(dims_impl.value()));
         jacobian_impl.emplace(Jacobian<ImplicitOcpType>(dims_impl.value()));
         hessian_impl.emplace(Hessian<ImplicitOcpType>(dims_impl.value()));
-        full_matrix_jacobian_impl.emplace(info_impl->number_of_eq_constraints, info_impl->number_of_primal_variables);
-        full_matrix_hessian_impl.emplace(info_impl->number_of_primal_variables, info_impl->number_of_primal_variables);
+        if (assemble_full_matrices) full_matrix_jacobian_impl.emplace(info_impl->number_of_eq_constraints, info_impl->number_of_primal_variables);
+        if (assemble_full_matrices) full_matrix_hessian_impl.emplace(info_impl->number_of_primal_variables, info_impl->number_of_primal_variables);
         x_impl.emplace(info_impl->number_of_primal_variables);
         mult_impl.emplace(info_impl->number_of_eq_constraints);
         rhs_x_impl.emplace(info_impl->number_of_primal_variables);
@@ -366,15 +376,15 @@ public:
         D_x_impl.emplace(info_impl->number_of_primal_variables);
         D_s_impl.emplace(info_impl->number_of_slack_variables);
         D_eq_impl.emplace(info_impl->number_of_g_eq_path);
-        full_kkt_matrix_impl.emplace(info_impl->number_of_primal_variables + info_impl->number_of_eq_constraints,
+        if (assemble_full_matrices) full_kkt_matrix_impl.emplace(info_impl->number_of_primal_variables + info_impl->number_of_eq_constraints,
                              info_impl->number_of_primal_variables + info_impl->number_of_eq_constraints);
         solver_impl.emplace(AugSystemSolver<ImplicitOcpType>(info_impl.value()));
     }
 
     void FillExplicitSolver(){
         x_expl = 0;
-        full_matrix_jacobian_expl.value() = 0.;
-        full_matrix_hessian_expl.value() = 0.;
+        if (assemble_full_matrices) full_matrix_jacobian_expl.value() = 0.;
+        if (assemble_full_matrices) full_matrix_hessian_expl.value() = 0.;
 
         for (Index k = 0; k < info_expl.value().dims.K; ++k)
         {
@@ -392,30 +402,30 @@ public:
                 Index offs_x_next = info_expl.value().offsets_primal_x[k + 1];
                 jacobian_expl.value().BAbt[k].block(nu + nx, nx_next, 0, 0) =
                     ::test::random_matrix(nu + nx, nx_next);
-                full_matrix_jacobian_expl.value().block(nx_next, nu + nx, offs_eq_dyn, offs_ux) =
+                if (assemble_full_matrices) full_matrix_jacobian_expl.value().block(nx_next, nu + nx, offs_eq_dyn, offs_ux) =
                 transpose(jacobian_expl.value().BAbt[k].block(nu + nx, nx_next, 0, 0));
             }
             jacobian_expl.value().Gg_eqt[k].block(nu + nx, info_expl.value().dims.number_of_eq_constraints[k], 0, 0) =
                 ::test::random_matrix(nu + nx, info_expl.value().dims.number_of_eq_constraints[k]);
-            full_matrix_jacobian_expl.value().block(ng, nu + nx, offset_g_eq, offs_ux) =
+            if (assemble_full_matrices) full_matrix_jacobian_expl.value().block(ng, nu + nx, offset_g_eq, offs_ux) =
                 transpose(jacobian_expl.value().Gg_eqt[k].block(nu + nx, ng, 0, 0));
 
             jacobian_expl.value().Gg_ineqt[k].block(nu + nx, info_expl.value().dims.number_of_ineq_constraints[k], 0, 0) =
                 ::test::random_matrix(nu + nx, info_expl.value().dims.number_of_ineq_constraints[k]);
-            full_matrix_jacobian_expl.value().block(ng_ineq, nu + nx, offset_g_ineq, offs_ux) =
+            if (assemble_full_matrices) full_matrix_jacobian_expl.value().block(ng_ineq, nu + nx, offset_g_ineq, offs_ux) =
                 transpose(jacobian_expl.value().Gg_ineqt[k].block(nu + nx, ng_ineq, 0, 0));
 
             hessian_expl.value().RSQrqt[k].block(nu + nx, nu + nx, 0, 0) = ::test::random_spd_matrix(nu + nx);
-            full_matrix_hessian_expl.value().block(nu + nx, nu + nx, offs_ux, offs_ux) =
+            if (assemble_full_matrices) full_matrix_hessian_expl.value().block(nu + nx, nu + nx, offs_ux, offs_ux) =
                 hessian_expl.value().RSQrqt[k].block(nu + nx, nu + nx, 0, 0);
         }
         
         // set up the full KKT matrix
-        full_kkt_matrix_expl.value().block(info_expl.value().number_of_primal_variables, info_expl.value().number_of_primal_variables, 0,
+        if (assemble_full_matrices) full_kkt_matrix_expl.value().block(info_expl.value().number_of_primal_variables, info_expl.value().number_of_primal_variables, 0,
                               0) = full_matrix_hessian_expl.value();
-        full_kkt_matrix_expl.value().block(info_expl.value().number_of_primal_variables, info_expl.value().number_of_eq_constraints, 0,
+        if (assemble_full_matrices) full_kkt_matrix_expl.value().block(info_expl.value().number_of_primal_variables, info_expl.value().number_of_eq_constraints, 0,
                               info_expl.value().number_of_primal_variables) = transpose(full_matrix_jacobian_expl.value());
-        full_kkt_matrix_expl.value().block(info_expl.value().number_of_eq_constraints, info_expl.value().number_of_primal_variables,
+        if (assemble_full_matrices) full_kkt_matrix_expl.value().block(info_expl.value().number_of_eq_constraints, info_expl.value().number_of_primal_variables,
                               info_expl.value().number_of_primal_variables, 0) = full_matrix_jacobian_expl.value();
 
         // fill the x vector with random values
@@ -528,8 +538,8 @@ public:
             return;
         }
         x_reform = 0;
-        full_matrix_jacobian_reform.value() = 0.;
-        full_matrix_hessian_reform.value() = 0.;
+        if (assemble_full_matrices) full_matrix_jacobian_reform.value() = 0.;
+        if (assemble_full_matrices) full_matrix_hessian_reform.value() = 0.;
 
         for (Index k = 0; k < info_reform.value().dims.K; ++k)
         {
@@ -568,36 +578,36 @@ public:
                     jacobian_reform.value().BAbt[k].block(nx_next, nx_next, nu_true, 0) =
                         ::test::identity_matrix(nx_next, -1);
                 }
-                full_matrix_jacobian_reform.value().block(nx_next, nu + nx, offs_eq_dyn, offs_ux) =
+                if (assemble_full_matrices) full_matrix_jacobian_reform.value().block(nx_next, nu + nx, offs_eq_dyn, offs_ux) =
                     transpose(jacobian_reform.value().BAbt[k].block(nu + nx, nx_next, 0, 0));
             }
             jacobian_reform.value().Gg_eqt[k].block(nu + nx, info_reform.value().dims.number_of_eq_constraints[k], 0, 0) =
                 ::test::random_matrix(nu + nx, info_reform.value().dims.number_of_eq_constraints[k]);
             jacobian_reform.value().Gg_eqt[k].block(nu - nu_true, ng_true, nu_true, 0) =
                 ::test::empty_matrix(nu - nu_true, ng_true);
-            full_matrix_jacobian_reform.value().block(ng, nu + nx, offset_g_eq, offs_ux) =
+            if (assemble_full_matrices) full_matrix_jacobian_reform.value().block(ng, nu + nx, offset_g_eq, offs_ux) =
                 transpose(jacobian_reform.value().Gg_eqt[k].block(nu + nx, ng, 0, 0));
 
             jacobian_reform.value().Gg_ineqt[k].block(nu + nx, info_reform.value().dims.number_of_ineq_constraints[k], 0, 0) =
                 ::test::random_matrix(nu + nx, info_reform.value().dims.number_of_ineq_constraints[k]);
             jacobian_reform.value().Gg_ineqt[k].block(nu - nu_true, ng_ineq, nu_true, 0) =
                 ::test::empty_matrix(nu - nu_true, ng_ineq);
-            full_matrix_jacobian_reform.value().block(ng_ineq, nu + nx, offset_g_ineq, offs_ux) =
+            if (assemble_full_matrices) full_matrix_jacobian_reform.value().block(ng_ineq, nu + nx, offset_g_ineq, offs_ux) =
                 transpose(jacobian_reform.value().Gg_ineqt[k].block(nu + nx, ng_ineq, 0, 0));
 
             hessian_reform.value().RSQrqt[k].block(nu + nx, nu + nx, 0, 0) = ::test::random_spd_matrix(nu + nx);
             // hessian_reform.value().RSQrqt[k].block(nu - nu_true, nu + nx, nu_true, 0) = ::test::empty_matrix(nu_true, nu + nx);
             // hessian_reform.value().RSQrqt[k].block(nu + nx, nu - nu_true, 0, nu_true) = ::test::empty_matrix(nu + nx, nu_true);
-            full_matrix_hessian_reform.value().block(nu + nx, nu + nx, offs_ux, offs_ux) =
+            if (assemble_full_matrices) full_matrix_hessian_reform.value().block(nu + nx, nu + nx, offs_ux, offs_ux) =
                 hessian_reform.value().RSQrqt[k].block(nu + nx, nu + nx, 0, 0);
         }
         
         // set up the full KKT matrix
-        full_kkt_matrix_reform.value().block(info_reform.value().number_of_primal_variables, info_reform.value().number_of_primal_variables, 0,
+        if (assemble_full_matrices) full_kkt_matrix_reform.value().block(info_reform.value().number_of_primal_variables, info_reform.value().number_of_primal_variables, 0,
                               0) = full_matrix_hessian_reform.value();
-        full_kkt_matrix_reform.value().block(info_reform.value().number_of_primal_variables, info_reform.value().number_of_eq_constraints, 0,
+        if (assemble_full_matrices) full_kkt_matrix_reform.value().block(info_reform.value().number_of_primal_variables, info_reform.value().number_of_eq_constraints, 0,
                               info_reform.value().number_of_primal_variables) = transpose(full_matrix_jacobian_reform.value());
-        full_kkt_matrix_reform.value().block(info_reform.value().number_of_eq_constraints, info_reform.value().number_of_primal_variables,
+        if (assemble_full_matrices) full_kkt_matrix_reform.value().block(info_reform.value().number_of_eq_constraints, info_reform.value().number_of_primal_variables,
                               info_reform.value().number_of_primal_variables, 0) = full_matrix_jacobian_reform.value();
 
         // fill the x vector with random values
@@ -625,8 +635,8 @@ public:
             return;
         }
         x_accel = 0;
-        full_matrix_jacobian_accel.value() = 0.;
-        full_matrix_hessian_accel.value() = 0.;
+        if (assemble_full_matrices) full_matrix_jacobian_accel.value() = 0.;
+        if (assemble_full_matrices) full_matrix_hessian_accel.value() = 0.;
 
         for (Index k = 0; k < info_accel.value().dims.K; ++k)
         {
@@ -665,36 +675,36 @@ public:
                     jacobian_accel.value().BAbt[k].block(nx_next, nx_next, nu_true, 0) =
                         ::test::identity_matrix(nx_next, -1);
                 }
-                full_matrix_jacobian_accel.value().block(nx_next, nu + nx, offs_eq_dyn, offs_ux) =
+                if (assemble_full_matrices) full_matrix_jacobian_accel.value().block(nx_next, nu + nx, offs_eq_dyn, offs_ux) =
                     transpose(jacobian_accel.value().BAbt[k].block(nu + nx, nx_next, 0, 0));
             }
             jacobian_accel.value().Gg_eqt[k].block(nu + nx, info_accel.value().dims.number_of_eq_constraints[k], 0, 0) =
                 ::test::random_matrix(nu + nx, info_accel.value().dims.number_of_eq_constraints[k]);
             jacobian_accel.value().Gg_eqt[k].block(nu - nu_true, ng_true, nu_true, 0) =
                 ::test::empty_matrix(nu - nu_true, ng_true);
-            full_matrix_jacobian_accel.value().block(ng, nu + nx, offset_g_eq, offs_ux) =
+            if (assemble_full_matrices) full_matrix_jacobian_accel.value().block(ng, nu + nx, offset_g_eq, offs_ux) =
                 transpose(jacobian_accel.value().Gg_eqt[k].block(nu + nx, ng, 0, 0));
 
             jacobian_accel.value().Gg_ineqt[k].block(nu + nx, info_accel.value().dims.number_of_ineq_constraints[k], 0, 0) =
                 ::test::random_matrix(nu + nx, info_accel.value().dims.number_of_ineq_constraints[k]);
             jacobian_accel.value().Gg_ineqt[k].block(nu - nu_true, ng_ineq, nu_true, 0) =
                 ::test::empty_matrix(nu - nu_true, ng_ineq);
-            full_matrix_jacobian_accel.value().block(ng_ineq, nu + nx, offset_g_ineq, offs_ux) =
+            if (assemble_full_matrices) full_matrix_jacobian_accel.value().block(ng_ineq, nu + nx, offset_g_ineq, offs_ux) =
                 transpose(jacobian_accel.value().Gg_ineqt[k].block(nu + nx, ng_ineq, 0, 0));
 
             hessian_accel.value().RSQrqt[k].block(nu + nx, nu + nx, 0, 0) = ::test::random_spd_matrix(nu + nx);
             // hessian_accel.value().RSQrqt[k].block(nu - nu_true, nu + nx, nu_true, 0) = ::test::empty_matrix(nu_true, nu + nx);
             // hessian_accel.value().RSQrqt[k].block(nu + nx, nu - nu_true, 0, nu_true) = ::test::empty_matrix(nu + nx, nu_true);
-            full_matrix_hessian_accel.value().block(nu + nx, nu + nx, offs_ux, offs_ux) =
+            if (assemble_full_matrices) full_matrix_hessian_accel.value().block(nu + nx, nu + nx, offs_ux, offs_ux) =
                 hessian_accel.value().RSQrqt[k].block(nu + nx, nu + nx, 0, 0);
         }
         
         // set up the full KKT matrix
-        full_kkt_matrix_accel.value().block(info_accel.value().number_of_primal_variables, info_accel.value().number_of_primal_variables, 0,
+        if (assemble_full_matrices) full_kkt_matrix_accel.value().block(info_accel.value().number_of_primal_variables, info_accel.value().number_of_primal_variables, 0,
                               0) = full_matrix_hessian_accel.value();
-        full_kkt_matrix_accel.value().block(info_accel.value().number_of_primal_variables, info_accel.value().number_of_eq_constraints, 0,
+        if (assemble_full_matrices) full_kkt_matrix_accel.value().block(info_accel.value().number_of_primal_variables, info_accel.value().number_of_eq_constraints, 0,
                               info_accel.value().number_of_primal_variables) = transpose(full_matrix_jacobian_accel.value());
-        full_kkt_matrix_accel.value().block(info_accel.value().number_of_eq_constraints, info_accel.value().number_of_primal_variables,
+        if (assemble_full_matrices) full_kkt_matrix_accel.value().block(info_accel.value().number_of_eq_constraints, info_accel.value().number_of_primal_variables,
                               info_accel.value().number_of_primal_variables, 0) = full_matrix_jacobian_accel.value();
 
         // fill the x vector with random values
@@ -721,8 +731,8 @@ public:
 
     void FillImplicitSolver(){
         x_impl = 0;
-        full_matrix_jacobian_impl.value() = 0.;
-        full_matrix_hessian_impl.value() = 0.;
+        if (assemble_full_matrices) full_matrix_jacobian_impl.value() = 0.;
+        if (assemble_full_matrices) full_matrix_hessian_impl.value() = 0.;
 
         for (Index k = 0; k < info_impl.value().dims.K; ++k)
         {
@@ -752,9 +762,9 @@ public:
                 } else {
                     jacobian_impl.value().Jt[k].block(nx_next, nx_next, 0, 0) = ::test::random_matrix(nx_next, nx_next);
                 }
-                full_matrix_jacobian_impl.value().block(n_dyn, nu + nx, offs_eq_dyn, offs_ux) =
+                if (assemble_full_matrices) full_matrix_jacobian_impl.value().block(n_dyn, nu + nx, offs_eq_dyn, offs_ux) =
                     transpose(jacobian_impl.value().BAbt[k].block(nu + nx, n_dyn, 0, 0));
-                full_matrix_jacobian_impl.value().block(n_dyn, nx_next, offs_eq_dyn, offs_x_next) =
+                if (assemble_full_matrices) full_matrix_jacobian_impl.value().block(n_dyn, nx_next, offs_eq_dyn, offs_x_next) =
                     transpose(jacobian_impl.value().Jt[k].block(nx_next, n_dyn, 0, 0));
 
                 hessian_impl.value().FuFx[k].block(nu + nx, nx_next, 0, 0) = ::test::random_matrix(nu + nx, nx_next);
@@ -763,30 +773,30 @@ public:
                     hessian_impl.value().FuFx[k].block(nu + nx, nx_next - nz[k], 0, nz[k]) =
                         ::test::empty_matrix(nu + nx, nx_next - nz[k]);
                 }
-                full_matrix_hessian_impl.value().block(nu + nx, nx_next, offs_ux, offs_x_next) =
+                if (assemble_full_matrices) full_matrix_hessian_impl.value().block(nu + nx, nx_next, offs_ux, offs_x_next) =
                     hessian_impl.value().FuFx[k].block(nu + nx, nx_next, 0, 0);
             }
             jacobian_impl.value().Gg_eqt[k].block(nu + nx, info_impl.value().dims.number_of_eq_constraints[k], 0, 0) =
                 ::test::random_matrix(nu + nx, info_impl.value().dims.number_of_eq_constraints[k]);
-            full_matrix_jacobian_impl.value().block(ng, nu + nx, offset_g_eq, offs_ux) =
+            if (assemble_full_matrices) full_matrix_jacobian_impl.value().block(ng, nu + nx, offset_g_eq, offs_ux) =
                 transpose(jacobian_impl.value().Gg_eqt[k].block(nu + nx, ng, 0, 0));
 
             jacobian_impl.value().Gg_ineqt[k].block(nu + nx, info_impl.value().dims.number_of_ineq_constraints[k], 0, 0) =
                 ::test::random_matrix(nu + nx, info_impl.value().dims.number_of_ineq_constraints[k]);
-            full_matrix_jacobian_impl.value().block(ng_ineq, nu + nx, offset_g_ineq, offs_ux) =
+            if (assemble_full_matrices) full_matrix_jacobian_impl.value().block(ng_ineq, nu + nx, offset_g_ineq, offs_ux) =
                 transpose(jacobian_impl.value().Gg_ineqt[k].block(nu + nx, ng_ineq, 0, 0));
 
             hessian_impl.value().RSQrqt[k].block(nu + nx, nu + nx, 0, 0) = ::test::random_spd_matrix(nu + nx);
-            full_matrix_hessian_impl.value().block(nu + nx, nu + nx, offs_ux, offs_ux) =
+            if (assemble_full_matrices) full_matrix_hessian_impl.value().block(nu + nx, nu + nx, offs_ux, offs_ux) =
                 hessian_impl.value().RSQrqt[k].block(nu + nx, nu + nx, 0, 0);
         }
 
         // set up the full KKT matrix
-        full_kkt_matrix_impl.value().block(info_impl.value().number_of_primal_variables, info_impl.value().number_of_primal_variables, 0,
+        if (assemble_full_matrices) full_kkt_matrix_impl.value().block(info_impl.value().number_of_primal_variables, info_impl.value().number_of_primal_variables, 0,
                               0) = full_matrix_hessian_impl.value();
-        full_kkt_matrix_impl.value().block(info_impl.value().number_of_primal_variables, info_impl.value().number_of_eq_constraints, 0,
+        if (assemble_full_matrices) full_kkt_matrix_impl.value().block(info_impl.value().number_of_primal_variables, info_impl.value().number_of_eq_constraints, 0,
                               info_impl.value().number_of_primal_variables) = transpose(full_matrix_jacobian_impl.value());
-        full_kkt_matrix_impl.value().block(info_impl.value().number_of_eq_constraints, info_impl.value().number_of_primal_variables,
+        if (assemble_full_matrices) full_kkt_matrix_impl.value().block(info_impl.value().number_of_eq_constraints, info_impl.value().number_of_primal_variables,
                               info_impl.value().number_of_primal_variables, 0) = full_matrix_jacobian_impl.value();
 
         // fill the x vector with random values
@@ -841,7 +851,20 @@ public:
 int main(int argc, char **argv)
 {
     // usage: benchmark [generalized | fully_implicit | varying_implicit | generalized_independent] [number of runs]
+    //                  [K_min K_max] [max_dim]
+    //   K_min, K_max: range of the horizon (default 2 11), max_dim: maximum of the random dimensions (default 30)
+    //   environment variable FATROP_BENCH_FULL_MATRICES=1: also build the dense jacobian / hessian / KKT matrices
     BenchmarkManager bm = BenchmarkManager();
+    if (argc > 4){ bm.K_min = std::atoi(argv[3]); bm.K_max = std::atoi(argv[4]); }
+    if (argc > 5){ bm.max_dim = std::atoi(argv[5]); }
+    if (bm.K_min < 2 || bm.K_max < bm.K_min || bm.max_dim < 1){
+        std::cerr << "invalid dimension ranges: K_min >= 2, K_max >= K_min and max_dim >= 1 are required" << std::endl;
+        return 1;
+    }
+    {
+        const char *full = std::getenv("FATROP_BENCH_FULL_MATRICES");
+        bm.assemble_full_matrices = (full != nullptr && std::string(full) == "1");
+    }
     std::string mode = (argc > 1) ? argv[1] : "generalized";
     std::string file_name = "benchmark_results_" + mode + "_20000_thesis_non_square_new.csv";
     if (mode == "fully_implicit"){
@@ -916,6 +939,9 @@ int main(int argc, char **argv)
     std::mt19937 rng(std::random_device{}());
 
     auto benchmark_start_time = std::chrono::steady_clock::now();
+    // wall-clock time of the problem setup (Randomize: allocation and filling) and of the timed solves, over all
+    // problems including the ones that were discarded
+    long long total_setup_ns = 0, total_solves_ns = 0;
     while (nb_runs_completed < nb_runs){
         // std::cout << "Run " << nb_runs_completed + 1 << "/" << nb_runs << std::endl;
         // overwrite current status
@@ -931,7 +957,10 @@ int main(int argc, char **argv)
         if (nb_consecutive_failures > 0){ std::cout << " (+" << nb_consecutive_failures << " fails)"; }
 
         std::cout << "\r" << std::flush;
+        auto setup_start = std::chrono::steady_clock::now();
         bm.Randomize();
+        total_setup_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - setup_start).count();
+        auto solves_start = std::chrono::steady_clock::now();
 
         int nb_averaging_runs = 10;
         long int ns_expl = 0;
@@ -994,6 +1023,7 @@ int main(int argc, char **argv)
             break;
         }
         }
+        total_solves_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - solves_start).count();
 
         if (run_failed){
             nb_consecutive_failures++;
@@ -1101,4 +1131,8 @@ int main(int argc, char **argv)
         std::cout << "Problems where the implicit or accelerated solution differs from the reformulated one (> 1e-6): "
                   << nb_mismatches << " / " << nb_runs_completed << std::endl;
     }
+    const long long total_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                   std::chrono::steady_clock::now() - benchmark_start_time).count();
+    std::cout << "Wall-clock time: total " << total_ns / 1e9 << " s, problem setup " << total_setup_ns / 1e9
+              << " s, timed solves " << total_solves_ns / 1e9 << " s (all problems, including discarded ones)" << std::endl;
 }

@@ -80,3 +80,11 @@ endforeach()
 add_executable(trsm_runu_test trsm_runu_test.cpp ${FATROP_ROOT}/src/linear_algebra/trsm_runu.cpp)
 target_link_libraries(trsm_runu_test fatrop_base)
 
+
+# the benchmark itself (unittest/implicit/general_implicit_benchmark_standalone.cpp) against the working-tree library
+find_package(GTest QUIET)
+add_executable(benchmark_cur ${CMAKE_CURRENT_SOURCE_DIR}/../general_implicit_benchmark_standalone.cpp)
+target_link_libraries(benchmark_cur fatrop_cur)
+if(GTest_FOUND)
+  target_link_libraries(benchmark_cur GTest::gtest)
+endif()
