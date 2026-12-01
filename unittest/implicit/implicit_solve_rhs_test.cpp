@@ -4,6 +4,7 @@
 // equations, explicit dynamics that depend on the implicit states through Phi or not), with inequalities, second
 // order dynamics terms (FuFx) and rank deficient implicit blocks D (which turn states into controls of the next
 // stage), with and without the fast solve_rhs. A nonzero top right block of J is not supported and has to throw.
+#include "fatrop/common/solve_hints.hpp"
 #include "fatrop/context/context.hpp"
 #include "fatrop/linear_algebra/linear_algebra.hpp"
 #include "fatrop/ocp/aug_system_solver.hpp"
@@ -175,6 +176,98 @@ namespace
         EXPECT_NEAR(max_abs_diff(x3, x4), 0., tol);
         EXPECT_NEAR(max_abs_diff(m3, m4), 0., tol);
     }
+    // max |difference| of the rows 0:n (all but the rhs row) of the matrices of two OCPs
+    double max_abs_diff_mats(const std::vector<MatRealAllocated> &a, const std::vector<MatRealAllocated> &b,
+                             const std::vector<Index> &rows, const std::vector<Index> &cols)
+    {
+        double d = 0.;
+        for (size_t k = 0; k < rows.size(); ++k)
+            for (Index i = 0; i < rows[k]; ++i)
+                for (Index j = 0; j < cols[k]; ++j) d = std::max(d, std::abs(a[k](i, j) - b[k](i, j)));
+        return d;
+    }
+
+    // An inertia-correction retry (same matrices and dynamics rhs, other D_x, D_s and path rhs) that reuses the
+    // preprocessing of the last factorization gives bit-identical results to a solver that preprocesses again, also
+    // for the solve_rhs calls after it; a "retry" with another dynamics rhs must not reuse it; and the matrices
+    // passed in are unchanged by the solves (apart from the rhs rows)
+    void run_retry_case(const Case &c)
+    {
+        std::mt19937 gen(7);
+        const int K = 6;
+        std::vector<Index> nxs(K, nx), nus(K, nu), ngs(K, ng), ngis(K, c.ng_ineq), ndyn(K - 1, c.nv + ne);
+        nus[K - 1] = 0;
+        ProblemDims dims(K, nus, nxs, ngs, ngis, ndyn);
+        ProblemInfo info(dims);
+        Jacobian<ImplicitOcpType> jac(dims);
+        Hessian<ImplicitOcpType> hess(dims);
+        fill_problem(c, gen, nus, jac, hess);
+        std::vector<MatRealAllocated> BAbt0, RSQ0;
+        std::vector<Index> rows_b, cols_b, rows_h, cols_h;
+        for (int k = 0; k < K; ++k)
+        {
+            const Index n = nus[k] + nx;
+            if (k < K - 1)
+            {
+                BAbt0.emplace_back(n + 1, c.nv + ne);
+                gecp(n + 1, c.nv + ne, jac.BAbt[k], 0, 0, BAbt0.back(), 0, 0);
+                rows_b.push_back(n); cols_b.push_back(c.nv + ne);
+            }
+            RSQ0.emplace_back(n + 1, n);
+            gecp(n + 1, n, hess.RSQrqt[k], 0, 0, RSQ0.back(), 0, 0);
+            rows_h.push_back(n); cols_h.push_back(n);
+        }
+        const Index n_x = info.number_of_primal_variables, n_m = info.number_of_eq_constraints;
+        VecRealAllocated D_x1(n_x), D_x2(n_x), D_s1(info.number_of_slack_variables), D_s2(info.number_of_slack_variables);
+        VecRealAllocated f(n_x), g(n_m), g_r(n_m), g_d(n_m), f2(n_x), g2(n_m);
+        for (Index i = 0; i < n_x; ++i) { f(i) = rnd(gen); f2(i) = rnd(gen); D_x1(i) = c.D_x; D_x2(i) = c.D_x + 0.7; }
+        for (Index i = 0; i < n_m; ++i) { g(i) = rnd(gen); g2(i) = rnd(gen); }
+        for (Index i = 0; i < D_s1.m(); ++i) { D_s1(i) = c.D_s * rnd(gen, 0.5, 1.5); D_s2(i) = 1.3 * D_s1(i); }
+        // retry: other path rhs (the inequality rhs depends on the regularization in the interior-point method)
+        g_r = g;
+        g_r.block(info.number_of_slack_variables, info.offset_g_eq_slack) =
+            g.block(info.number_of_slack_variables, info.offset_g_eq_slack) * 1.1;
+        // not a retry: another dynamics rhs
+        g_d = g;
+        g_d.block(info.number_of_g_eq_dyn, info.offset_g_eq_dyn) = g.block(info.number_of_g_eq_dyn, info.offset_g_eq_dyn) * 0.9;
+
+        auto make_solver = [&](bool reuse) {
+            auto s = std::make_unique<AugSystemSolver<ImplicitOcpType>>(info);
+            s->set_nb_of_implicit_states(nz);
+            s->set_rhs_fast_path(c.fast_path);
+            s->set_phi_dl_route(c.dl_route);
+            s->set_reuse_preprocessing(reuse);
+            return s;
+        };
+        auto A = make_solver(true), B = make_solver(false);
+        VecRealAllocated xa(n_x), ma(n_m), xb(n_x), mb(n_m);
+        ASSERT_EQ(A->solve(info, jac, hess, D_x1, D_s1, f, g, xa, ma), LinsolReturnFlag::SUCCESS);
+        hints::kkt_matrices_unchanged = true;
+        const LinsolReturnFlag ra = A->solve(info, jac, hess, D_x2, D_s2, f, g_r, xa, ma);
+        hints::kkt_matrices_unchanged = false;
+        ASSERT_EQ(ra, LinsolReturnFlag::SUCCESS);
+        ASSERT_EQ(B->solve(info, jac, hess, D_x2, D_s2, f, g_r, xb, mb), LinsolReturnFlag::SUCCESS);
+        EXPECT_EQ(max_abs_diff(xa, xb), 0.);
+        EXPECT_EQ(max_abs_diff(ma, mb), 0.);
+        A->solve_rhs(info, jac, hess, D_s2, f2, g2, xa, ma);
+        B->solve_rhs(info, jac, hess, D_s2, f2, g2, xb, mb);
+        EXPECT_EQ(max_abs_diff(xa, xb), 0.);
+        EXPECT_EQ(max_abs_diff(ma, mb), 0.);
+        // flagged as a retry, but the dynamics rhs changed
+        hints::kkt_matrices_unchanged = true;
+        const LinsolReturnFlag rd = A->solve(info, jac, hess, D_x1, D_s1, f2, g_d, xa, ma);
+        hints::kkt_matrices_unchanged = false;
+        ASSERT_EQ(rd, LinsolReturnFlag::SUCCESS);
+        ASSERT_EQ(B->solve(info, jac, hess, D_x1, D_s1, f2, g_d, xb, mb), LinsolReturnFlag::SUCCESS);
+        EXPECT_EQ(max_abs_diff(xa, xb), 0.);
+        EXPECT_EQ(max_abs_diff(ma, mb), 0.);
+        auto r = kkt_residual(info, jac, hess, D_x1, D_s1, f2, g_d, xa, ma);
+        EXPECT_NEAR(r.first, 0., 1e-9);
+        EXPECT_NEAR(r.second, 0., 1e-9);
+        // the matrices passed in are unchanged (all rows but the rhs row)
+        EXPECT_EQ(max_abs_diff_mats(jac.BAbt, BAbt0, rows_b, cols_b), 0.);
+        EXPECT_EQ(max_abs_diff_mats(hess.RSQrqt, RSQ0, rows_h, cols_h), 0.);
+    }
 } // namespace
 
 class ImplicitSolveRhsTest : public ::testing::TestWithParam<Case>
@@ -182,6 +275,8 @@ class ImplicitSolveRhsTest : public ::testing::TestWithParam<Case>
 };
 
 TEST_P(ImplicitSolveRhsTest, SolveRhsMatchesSolve) { run_case(GetParam()); }
+
+TEST_P(ImplicitSolveRhsTest, RetryReuseMatchesFreshSolve) { run_retry_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(
     Cases, ImplicitSolveRhsTest,

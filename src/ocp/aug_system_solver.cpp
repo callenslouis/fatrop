@@ -8,6 +8,7 @@
 #define OFFSET_FREE_P2
 
 #include "fatrop/ocp/aug_system_solver.hpp"
+#include "fatrop/common/solve_hints.hpp"
 #include "fatrop/linear_algebra/linear_algebra.hpp"
 #include "fatrop/ocp/hessian.hpp"
 #include "fatrop/ocp/jacobian.hpp"
@@ -5040,6 +5041,8 @@ AugSystemSolver<ImplicitOcpType>::AugSystemSolver(const ProblemInfo &info) : Mod
     // fast solve_rhs
     v_rhs_dyn.emplace_back(std::max(max_n_dyn, 1));
     v_rhs_ineq.emplace_back(std::max(max_ng_ineq, 1));
+    g_saved_orig.emplace_back(std::max(info.number_of_eq_constraints, (Index)1));
+    g_saved_pre.emplace_back(std::max(info.number_of_eq_constraints, (Index)1));
     BAbt_preprocessed.reserve(std::max(info.dims.K - 1, 0));
     for (int k = 0; k < info.dims.K - 1; ++k){
         BAbt_preprocessed.emplace_back(info.dims.number_of_controls[k] + info.dims.number_of_states[k] + 1,
@@ -5075,6 +5078,8 @@ void AugSystemSolver<ImplicitOcpType>::register_options(OptionRegistry &registry
                              this);
     registry.register_option("linsol_implicit_phi_dl_route", &AugSystemSolver<ImplicitOcpType>::set_phi_dl_route,
                              this);
+    registry.register_option("linsol_implicit_reuse_preprocessing",
+                             &AugSystemSolver<ImplicitOcpType>::set_reuse_preprocessing, this);
 }
 
 void AugSystemSolver<ImplicitOcpType>::set_nb_of_implicit_states(const std::vector<Index> &nz){
@@ -5508,8 +5513,43 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
     #ifdef PROFILE
     auto start = std::chrono::high_resolution_clock::now();
     #endif
+    // inertia-correction retry (same matrices and rhs, other regularization): reuse the Jacobian part of the
+    // preprocessing of the last factorization (see set_reuse_preprocessing)
+    bool reuse = D_x != nullptr && D_eq == nullptr && use_reuse_preprocessing && hints::kkt_matrices_unchanged &&
+                 reuse_valid;
+    if (reuse){
+        // the dynamics rhs ends up in the last rows of the preprocessed BAbt: it must not have changed
+        for (int k = 0; k < info.dims.K - 1 && reuse; ++k){
+            const Index o = info.offsets_g_eq_dyn[k];
+            for (Index i = 0; i < info.dims.number_of_dyn_constraints[k]; ++i){
+                if (g(o + i) != g_saved_orig[0](o + i)){ reuse = false; break; }
+            }
+        }
+    }
+    reuse_valid = false;
+    if (D_x != nullptr && !reuse){ veccp(info.number_of_eq_constraints, g, 0, g_saved_orig[0], 0); }
     #ifndef IGNORE_JAC_HESS_PREPROCESS
-    jacobian.PreProcess(info, f, g);
+    if (reuse){
+        // the part of jacobian.PreProcess that depends on the rhs of the path constraints (D_s changes g_ineq)
+        for (int k = 0; k < info.dims.K; ++k){
+            const Index nux = info.dims.number_of_states[k] + info.dims.number_of_controls[k];
+            rowin(info.dims.number_of_eq_constraints[k], 1.0, g, info.offsets_g_eq_path[k], jacobian.Gg_eqt[k], nux, 0);
+            rowin(info.dims.number_of_ineq_constraints[k], 1.0, g, info.offsets_g_eq_slack[k], jacobian.Gg_ineqt[k],
+                  nux, 0);
+        }
+        // after the last PostProcess: BAbt = original, BAbt_preprocessed = preprocessed, BAbt_original = free.
+        // Restore the state after PreProcess: BAbt = preprocessed, BAbt_original = original.
+        std::swap(jacobian.BAbt, jacobian.BAbt_original);
+        std::swap(jacobian.BAbt, BAbt_preprocessed);
+        // transformed dynamics rhs (the last row of BAbt may have been overwritten by the recursion)
+        for (int k = 0; k < info.dims.K - 1; ++k){
+            const Index nux = info.dims.number_of_states[k] + info.dims.number_of_controls[k];
+            rowin(info.dims.number_of_states[k + 1], 1.0, g_saved_pre[0], info.offsets_g_eq_dyn[k], jacobian.BAbt[k],
+                  nux, 0);
+        }
+    } else {
+        jacobian.PreProcess(info, f, g);
+    }
     #endif
     if (print_debug){ std::cout << "AugSystemSolver<ImplicitOcpType>::jacobian::PreProcess done" << std::endl;}
     #ifdef PROFILE
@@ -5624,8 +5664,9 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
     #ifdef PROFILE
     start = std::chrono::high_resolution_clock::now();
     #endif
-    dims_modified = false;
-    for (int k = 0; k < K-1; ++k){
+    // reuse: the structure, the factorizations of D and the transformed BAbt of the last factorization are kept
+    if (!reuse) dims_modified = false;
+    for (int k = 0; k < (reuse ? 0 : K - 1); ++k){
         int nx = number_of_states[k];
         int nx_next = number_of_states[k + 1];
         int nu = number_of_controls[k];
@@ -6115,6 +6156,13 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
     duration_preprocess_modify_rhs = std::chrono::duration_cast<std::chrono::nanoseconds>(stop - start);
     #endif
 
+    if (D_x != nullptr){
+        // can the next factorization (a retry) reuse this one?
+        bool phi_dr = false;
+        for (int k = 0; k < K - 1; ++k){ phi_dr = phi_dr || (phi_nonzero[k] && !phi_dl[k]); }
+        reuse_valid = D_eq == nullptr && rhs_fast_path_valid && !dims_modified && !phi_dr;
+        if (reuse_valid && !reuse){ veccp(info.number_of_eq_constraints, g, 0, g_saved_pre[0], 0); }
+    }
     if (print_debug){ std::cout << "AugSystemSolver<ImplicitOcpType>::PreProcess done" << std::endl;}   
     return modified_info;
 }
