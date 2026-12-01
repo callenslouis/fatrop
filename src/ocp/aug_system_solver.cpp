@@ -5043,6 +5043,7 @@ AugSystemSolver<ImplicitOcpType>::AugSystemSolver(const ProblemInfo &info) : Mod
     v_rhs_ineq.emplace_back(std::max(max_ng_ineq, 1));
     g_saved_orig.emplace_back(std::max(info.number_of_eq_constraints, (Index)1));
     g_saved_pre.emplace_back(std::max(info.number_of_eq_constraints, (Index)1));
+    babt_ready.assign(std::max(info.dims.K - 1, 0), 0);
     BAbt_preprocessed.reserve(std::max(info.dims.K - 1, 0));
     for (int k = 0; k < info.dims.K - 1; ++k){
         BAbt_preprocessed.emplace_back(info.dims.number_of_controls[k] + info.dims.number_of_states[k] + 1,
@@ -5477,6 +5478,53 @@ namespace
         }
         return i_end;
     }
+    // 1 + the index of the last of the columns 0:n of A with a nonzero in rows 0:m, 0 if there is none (same result as
+    // decrementing n while is_zero_column(A, m, n - 1)). One pass over the panels in storage order: within a panel the
+    // n columns are contiguous, and only columns beyond the current result are checked.
+    Index nonzero_width(const MatRealAllocated &A, const Index m, const Index n)
+    {
+        const MAT &M = A.mat();
+        const Index ps = D_PS;
+        Index width = 0;
+        for (Index p = 0; p < m && width < n; p += ps)
+        {
+            const double *panel = M.pA + p * M.cn;
+            const Index q_end = std::min(ps, m - p);
+            for (Index j = n - 1; j >= width; --j)
+            {
+                const double *col = panel + j * ps;
+                bool nz = false;
+                for (Index q = 0; q < q_end; ++q) nz |= (col[q] != 0.0);
+                if (nz) { width = j + 1; break; }
+            }
+        }
+        return width;
+    }
+    // true if rows i0:i0+m of the columns j0:j0+n of A are -1 at (i0 + i_one + c, j0 + c) for c >= 0 (i.e. on the
+    // diagonal starting at row i0 + i_one, i_one < 0: nowhere) and 0 elsewhere. One pass over the panels in storage
+    // order (first_mismatch_in_column per column gives the location of a mismatch).
+    bool block_matches(const MatRealAllocated &A, const Index i0, const Index m, const Index j0, const Index n,
+                       const Index i_one)
+    {
+        const MAT &M = A.mat();
+        const Index ps = D_PS;
+        const Index i_end = i0 + m;
+        bool bad = false;
+        for (Index i = i0; i < i_end && !bad;)
+        {
+            const Index p = (i / ps) * ps;
+            const Index q_beg = i - p, q_end = std::min(ps, i_end - p);
+            const double *panel = M.pA + p * M.cn;
+            for (Index c = 0; c < n; ++c)
+            {
+                const double *col = panel + (j0 + c) * ps;
+                const Index row_one = (i_one < 0) ? -1 : i0 + i_one + c; // absolute row of the -1 in this column
+                for (Index q = q_beg; q < q_end; ++q) bad |= (col[q] != ((p + q == row_one) ? -1.0 : 0.0));
+            }
+            i = p + q_end;
+        }
+        return !bad;
+    }
     // true if the first m entries of column j of A are zero (direct access to the panel-major storage)
     bool is_zero_column(const MatRealAllocated &A, const Index m, const Index j)
     {
@@ -5548,7 +5596,21 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
                   nux, 0);
         }
     } else {
-        jacobian.PreProcess(info, f, g);
+        // the rhs into the last rows of the original BAbt, Gg_eqt and Gg_ineqt (as Jacobian::PreProcess, but without
+        // copying BAbt: the transformations below read the original BAbt from BAbt_original and write the
+        // transformed one into BAbt, see ensure_babt)
+        for (int k = 0; k < info.dims.K; ++k){
+            const Index nux = info.dims.number_of_states[k] + info.dims.number_of_controls[k];
+            if (k < info.dims.K - 1){
+                rowin(info.dims.number_of_dyn_constraints[k], 1.0, g, info.offsets_g_eq_dyn[k], jacobian.BAbt[k], nux,
+                      0);
+            }
+            rowin(info.dims.number_of_eq_constraints[k], 1.0, g, info.offsets_g_eq_path[k], jacobian.Gg_eqt[k], nux, 0);
+            rowin(info.dims.number_of_ineq_constraints[k], 1.0, g, info.offsets_g_eq_slack[k], jacobian.Gg_ineqt[k],
+                  nux, 0);
+        }
+        std::swap(jacobian.BAbt, jacobian.BAbt_original);
+        std::fill(babt_ready.begin(), babt_ready.end(), 0);
     }
     #endif
     if (print_debug){ std::cout << "AugSystemSolver<ImplicitOcpType>::jacobian::PreProcess done" << std::endl;}
@@ -5559,7 +5621,13 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
     start = std::chrono::high_resolution_clock::now();
     #endif
     #ifndef IGNORE_JAC_HESS_PREPROCESS
-    hessian.PreProcess(info, jacobian, f, g);
+    // the rhs into the last row of the original RSQrqt (as Hessian::PreProcess, but without copying RSQrqt: the
+    // regularization below reads the original RSQrqt from RSQrqt_original and writes the result into RSQrqt)
+    for (int k = 0; k < info.dims.K; ++k){
+        const Index nux = info.dims.number_of_states[k] + info.dims.number_of_controls[k];
+        rowin(nux, 1.0, f, info.offsets_primal_u[k], hessian.RSQrqt[k], nux, 0);
+    }
+    std::swap(hessian.RSQrqt, hessian.RSQrqt_original);
     #endif
     if (print_debug){ std::cout << "AugSystemSolver<ImplicitOcpType>::hessian::PreProcess done" << std::endl;}
     #ifdef PROFILE
@@ -5597,7 +5665,12 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
         const Index offset_g_ineq_k = info.offsets_g_eq_slack[k];
         const Index offset_u = info.offsets_primal_u[k];
 
-        trtr_l(nu + nx, hessian.RSQrqt[k], 0, 0, hessian.RSQrqt[k], 0, 0); // copy lower part of RSQ to upper part
+        // RSQ <- RSQ0 + regularization terms, out of place: the first term reads the original RSQ0, the next ones
+        // update RSQ. Only the lower triangle and the last row are formed: the recursion only reads those, and every
+        // transformation below that needs the full matrix mirrors the lower triangle first (trtr_l).
+        MatRealAllocated &RSQ = hessian.RSQrqt[k];
+        const MatRealAllocated &RSQ0 = hessian.RSQrqt_original[k];
+        bool rsq_formed = false;
         if (factorization && D_eq != nullptr && ng > 0)
         // equality penalty
         {
@@ -5609,7 +5682,8 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
             }
             // add the penalty to hessian
             syrk_ln_mn(nu + nx + 1, nu + nx, ng, 1.0, jacobian.Gg_eqt[k], 0, 0, jacobian.Gg_eqt_original[k], 0, 0,
-                       1.0, hessian.RSQrqt[k], 0, 0, hessian.RSQrqt[k], 0, 0);
+                       1.0, rsq_formed ? RSQ : RSQ0, 0, 0, RSQ, 0, 0);
+            rsq_formed = true;
             // add the penalty to rhs
             gemv_n(nu + nx, ng, 1.0, jacobian.Gg_eqt[k], 0, 0, g, offset_eq_k, 1.0, f, offset_u, f, offset_u);
 
@@ -5629,8 +5703,8 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
                 }
                 // add the penalty to hessian
                 syrk_ln_mn(nu + nx + 1, nu + nx, ng_ineq, 1.0, ineq_scaled[0], 0, 0,
-                           jacobian.Gg_ineqt[k], 0, 0, 1.0, hessian.RSQrqt[k], 0, 0, hessian.RSQrqt[k],
-                           0, 0);
+                           jacobian.Gg_ineqt[k], 0, 0, 1.0, rsq_formed ? RSQ : RSQ0, 0, 0, RSQ, 0, 0);
+                rsq_formed = true;
                 // NOTE: the syrk above also adds the rhs contribution to the last row of RSQrqt, from which f is
                 // extracted at the end of the preprocessing (an update of f itself would be overwritten there)
 
@@ -5644,13 +5718,15 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
             {
                 ineq_rhs_row[0](0, i) = g(offset_g_ineq_k + i) / (*D_s)(offs_ineq_k + i);
             }
+            if (!rsq_formed){ gecp(nu + nx + 1, nu + nx, RSQ0, 0, 0, RSQ, 0, 0); rsq_formed = true; }
             gemm_nt(1, nu + nx, ng_ineq, 1.0, ineq_rhs_row[0], 0, 0, jacobian.Gg_ineqt[k], 0, 0, 1.0,
-                    hessian.RSQrqt[k], nu + nx, 0, hessian.RSQrqt[k], nu + nx, 0);
+                    RSQ, nu + nx, 0, RSQ, nu + nx, 0);
         }
+        if (!rsq_formed){ gecp(nu + nx + 1, nu + nx, RSQ0, 0, 0, RSQ, 0, 0); }
         if (D_x != nullptr)
         {
         // inertia correction
-        diaad(nu + nx, 1.0, *D_x, offset_u, hessian.RSQrqt[k], 0, 0);
+        diaad(nu + nx, 1.0, *D_x, offset_u, RSQ, 0, 0);
         // vecse(nu + nx, 0.0, *D_x, offset_u);
         }
     }
@@ -5666,6 +5742,15 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
     #endif
     // reuse: the structure, the factorizations of D and the transformed BAbt of the last factorization are kept
     if (!reuse) dims_modified = false;
+    // BAbt[j] <- original BAbt[j] (BAbt_original[j]) when it does not hold valid data yet, before it is transformed
+    // in place (only stages that the out-of-place transformation below does not handle)
+    auto ensure_babt = [&](int j){
+        if (j < K - 1 && !babt_ready[j]){
+            gecp(info.dims.number_of_controls[j] + info.dims.number_of_states[j] + 1,
+                 info.dims.number_of_dyn_constraints[j], jacobian.BAbt_original[j], 0, 0, jacobian.BAbt[j], 0, 0);
+            babt_ready[j] = 1;
+        }
+    };
     for (int k = 0; k < (reuse ? 0 : K - 1); ++k){
         int nx = number_of_states[k];
         int nx_next = number_of_states[k + 1];
@@ -5683,8 +5768,13 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
         phi_dl[k] = false;
         // the structure is given by the user (set_nb_of_implicit_states), so check it (and detect Phi = 0 on the way)
         if (nv >= 0 && ne > 0){
+            // fast check of the whole structure (rows nz:nx_next: 0 below D, -I below Phi^T), the column-wise loops
+            // below only run to report a mismatch; Phi != 0 is detected with one sweep over Phi^T as well
+            const bool structure_ok = block_matches(jacobian.Jt[k], nz, ne, 0, nv, -1) &&
+                                      block_matches(jacobian.Jt[k], nz, ne, nv, ne, 0);
             bool phi_nz = false;
-            for (int j = 0; j < ne; j++){
+            if (structure_ok){ phi_nz = !block_matches(jacobian.Jt[k], 0, nz, nv, ne, -1); }
+            for (int j = 0; j < ne && !structure_ok; j++){
                 const Index i_bad = first_mismatch_in_column(jacobian.Jt[k], nz, ne, nv + j, nz + j);
                 if (i_bad < nx_next){
                     throw std::runtime_error("The dynamics of stage " + std::to_string(k) + " do not have the "
@@ -5697,7 +5787,7 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
                 }
                 if (!phi_nz){ phi_nz = first_mismatch_in_column(jacobian.Jt[k], 0, nz, nv + j, -1) < nz; }
             }
-            for (int j = 0; j < nv; j++){
+            for (int j = 0; j < nv && !structure_ok; j++){
                 const Index i_bad = first_mismatch_in_column(jacobian.Jt[k], nz, ne, j, -1);
                 if (i_bad < nx_next){
                     throw std::runtime_error("The dynamics of stage " + std::to_string(k) + " do not have the "
@@ -5754,6 +5844,43 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
                     "exceeds the number of controls and states (" + std::to_string(nu) + " + " + std::to_string(nx) + ") "
                     "that can be used to satisfy them.");
             }
+            // full rank square D (r == nv == nz), D_L route or Phi = 0, BAbt[k] not modified by stage k-1: transform
+            // out of place, BAbt_original[k] (original) -> BAbt[k] (same operations as the in-place code below)
+            if (r == nz && nv == r && nz > 0 && !babt_ready[k] && !(phi_nonzero[k] && !phi_dl[k])){
+                const MatRealAllocated &BAbt0 = jacobian.BAbt_original[k];
+                MatRealAllocated &BAbt_k = jacobian.BAbt[k];
+                MatRealAllocated &W = JBAbt_modified[0];
+                col_perm.resize(nv);
+                for (int i = 0; i < nv; i++){ col_perm[i] = i; }
+                for (int i = 0; i < r; i++){ std::swap(col_perm[i], col_perm[jacobian.Pl_pre[k][i]]); }
+                for (int i = 0; i < nv; i++){ copy_col(BAbt0.mat(), col_perm[i], W.mat(), i, nu + nx + 1); }
+                W.mat().use_dA = 0;
+                getr(nz, nv, jacobian.Jt_LU[k], 0, 0, *scratch, 0, 0);
+                scratch->mat().use_dA = 0;
+                trsm_rltu(nu + nx + 1, r, 1.0, *scratch, 0, 0, W, 0, 0, BAbt_k, 0, 0);                    // * L1^-1
+                trsm_rutn(nu + nx + 1, r, -1.0, *scratch, 0, 0, BAbt_k, 0, 0, W, 0, 0);                   // * U1^-1
+                FATROP_STRUCT_LAP(0)
+                col_perm.resize(r);
+                for (int i = 0; i < r; i++){ col_perm[i] = i; }
+                for (int i = r - 1; i >= 0; i--){ std::swap(col_perm[i], col_perm[jacobian.Pr_pre[k][i]]); }
+                for (int i = 0; i < r; i++){ copy_col(W.mat(), col_perm[i], BAbt_k.mat(), i, nu + nx + 1); } // * P_r^T
+                BAbt_k.mat().use_dA = 0;
+                FATROP_STRUCT_LAP(2)
+                if (ne > 0){
+                    if (phi_dl[k]){
+                        // D_L route, explicit columns: BAbt_e + BAbt[k][:, 0:nz] Phi^T (C read from the original)
+                        gemm_nn(nu + nx + 1, ne, nz, 1.0, BAbt_k, 0, 0, jacobian.Jt[k], 0, nv, 1.0, BAbt0, 0, nz,
+                                BAbt_k, 0, nz);
+                        FATROP_STRUCT_LAP(10)
+                    } else {
+                        // Phi = 0: the explicit columns are not changed
+                        gecp(nu + nx + 1, ne, BAbt0, 0, nz, BAbt_k, 0, nz);
+                    }
+                }
+                babt_ready[k] = 1;
+            } else {
+            ensure_babt(k);
+            if ((phi_nonzero[k] && !phi_dl[k]) || r < nz){ ensure_babt(k + 1); } // these also transform BAbt[k+1]
             if (nv > 0){
                 // * P_l: the implicit equations (columns 0:nv) in pivot order are gathered into W (free in the
                 // structured case) and the first triangular solve reads them from there, instead of swapping the
@@ -5907,14 +6034,12 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
                 number_of_states[k + 1] = r + ne;
                 FATROP_STRUCT_LAP(8)
             }
+            } // in-place transformation
             // trailing zero columns of FuFx (often those of the explicit states, or all of them when x[k+1]
             // enters the dynamics linearly) can be skipped by the recursion (not when stage k+1 has new
             // controls: the recursion then adds GuGx terms to all columns)
             Index fufx_width = r + ne;
-            while (r == nz && fufx_width > 0){
-                if (!is_zero_column(hessian.FuFx[k], nu + nx, fufx_width - 1)) break;
-                fufx_width--;
-            }
+            if (r == nz){ fufx_width = nonzero_width(hessian.FuFx[k], nu + nx, fufx_width); }
             FuFx_width[k] = fufx_width;
             FATROP_STRUCT_LAP(9)
             #ifdef PROFILE
@@ -5932,6 +6057,8 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
         //  - the remaining nx_next - r (undetermined) states become controls of stage k+1.
         structured_stage[k] = false;
         FuFx_width[k] = -1;
+        ensure_babt(k);
+        ensure_babt(k + 1);
         SaveGg_eqt(info, jacobian, k);
         SaveGg_eqt(info, jacobian, k + 1);
         SaveFuFx(info, hessian, k);
@@ -6090,6 +6217,8 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
         duration_decomp_store += std::chrono::duration_cast<std::chrono::nanoseconds>(inner_stop - inner_start);
         #endif
     }
+    // stages that no transformation touched keep the original BAbt
+    if (!reuse){ for (int k = 0; k < K - 1; ++k){ ensure_babt(k); } }
     #ifdef PROFILE
     stop = std::chrono::high_resolution_clock::now();
     duration_preprocess_decomposition += std::chrono::duration_cast<std::chrono::nanoseconds>(stop - start);

@@ -897,6 +897,9 @@ namespace fatrop
         bool reuse_valid = false;                  // the last factorization can be reused
         std::vector<VecRealAllocated> g_saved_orig; // g of the last factorization (its dynamics rhs is compared)
         std::vector<VecRealAllocated> g_saved_pre;  // transformed g of the last factorization (dynamics rhs)
+        // PreProcess transforms BAbt out of place (from BAbt_original into BAbt): true when BAbt[k] already holds
+        // valid data (the transformed matrix, or a copy of the original one that is then transformed in place)
+        std::vector<char> babt_ready;
     };
 
 } // namespace fatrop
