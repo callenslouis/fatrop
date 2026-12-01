@@ -2,7 +2,11 @@ import numpy as np
 import matplotlib.pyplot as plt
 import pandas as pd
 import yaml
-settings = yaml.safe_load(open('settings.yaml', 'r'))
+import os
+# settings file: BENCH_SETTINGS (default settings.yaml); scripts that pass data and figure folder themselves
+# (main_new.py) also work without one
+_settings_file = os.environ.get('BENCH_SETTINGS', 'settings.yaml')
+settings = yaml.safe_load(open(_settings_file, 'r')) if os.path.exists(_settings_file) else {}
 
 def translate_label(label):
     if label == 'K':
@@ -47,8 +51,9 @@ def get_data():
     # else:
     #     file = '../../../build_docker/random_benchmark_results_extended_20000.csv'
     file = settings['file_name']
-        
-    df = pd.read_csv(file)
+    # a list of files is concatenated (e.g. a generalized and a varying_implicit run with the same settings)
+    files = file if isinstance(file, list) else [file]
+    df = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
     
     if not use_generalization:
         df['nz'] = df['nx']

@@ -141,3 +141,13 @@ class row_share_computer(metric_computer):
 
     def compute_metric(self, df):
         return df['m_rel']
+# number of rows of D = J_{k,zeta} (the Jacobian of the implicit dynamics equations w.r.t. the implicit states zeta_k)
+# relative to its number of columns: n_f2 / n_zeta (nv / nz; the f_1 rows are path constraints in the benchmark).
+# D is square iff the ratio is 1; < 1 (wide): implicit states become controls, > 1 (tall): implicit dynamics equations
+# become path constraints.
+class implicit_jacobian_ratio_computer(metric_computer):
+    def __init__(self):
+        super().__init__('$\\frac{n_{f_2}}{n_\\zeta}$')
+
+    def compute_metric(self, df):
+        return df['nv'] / df['nz']

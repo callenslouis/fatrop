@@ -882,7 +882,8 @@ int main(int argc, char **argv)
     std::cout << "running test (" << mode << ")" << std::endl;
     int nb_runs = (argc > 2) ? std::atoi(argv[2]) : 20000;
     if (bm.implicit_mode == ImplicitMode::fully_implicit || bm.implicit_mode == ImplicitMode::varying_implicit){
-        file_name = "random_benchmark_results_" + mode + "_" + std::to_string(nb_runs) + ".csv";
+        // file_name = "random_benchmark_results_" + mode + "_" + std::to_string(nb_runs) + ".csv";
+        file_name = "new_benchmark_results_" + mode + "_" + std::to_string(nb_runs) + ".csv";
     }
     int nb_runs_completed = 0;
     int nb_mismatches = 0;

@@ -3,7 +3,21 @@ import numpy as np
 from plot_preparator import PlotPreparator
 from helper import translate_label
 import yaml
-settings = yaml.safe_load(open('settings.yaml', 'r'))
+import os
+OVERWRITE = True  # set to False to refuse replacing existing figures (main_new.py and the exploration scripts do)
+
+
+def save_figure(path):
+    if not OVERWRITE and os.path.exists(path):
+        raise FileExistsError(f'refusing to overwrite {path} (use --overwrite / OVERWRITE = True)')
+    if os.path.dirname(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    plt.savefig(path, dpi=300)
+
+# settings file: BENCH_SETTINGS (default settings.yaml); scripts that pass data and figure folder themselves
+# (main_new.py) also work without one
+_settings_file = os.environ.get('BENCH_SETTINGS', 'settings.yaml')
+settings = yaml.safe_load(open(_settings_file, 'r')) if os.path.exists(_settings_file) else {}
 
 def visualize_scaling_1d(df, x_func, **kwargs):
     print(f"Started visualize_scaling_1d")
@@ -82,7 +96,7 @@ def visualize_scaling_1d(df, x_func, **kwargs):
     
     if kwargs.get('file_name', None) is not None:
         print(f"Saving figure to {kwargs.get('file_name')}")
-        plt.savefig(settings.get('figure_folder', 'figures-thesis') + '/' + kwargs.get('file_name'), dpi=300)
+        save_figure(settings.get('figure_folder', 'figures-thesis') + '/' + kwargs.get('file_name'))
     
     if kwargs.get('show', False):
         plt.show()
@@ -108,36 +122,44 @@ def visualize_boxplot(df, y_funcs, filters, **kwargs):
             values = np.asarray(y_func.compute_metric(df_filtered), dtype=float)
             data.append(values[~np.isnan(values)])
             if y_idx == 0:
-                tick_labels.append(f"{bin_labels[f_idx]}\n($n = {len(df_filtered)}$)")
+                tick_labels.append(f"{bin_labels[f_idx]}\n($n = {len(df_filtered)}$)" if kwargs.get('show_counts', True)
+                                   else f"{bin_labels[f_idx]}")
         positions = np.arange(1, len(filters) + 1) - group_width / 2 + (y_idx + 0.5) * box_width
         # whiskers at the 5th and 95th percentile, outliers are not drawn
         bp = plt.boxplot(data, positions=positions, widths=0.9*box_width, whis=kwargs.get('whis', (5, 95)),
                          showfliers=kwargs.get('show_fliers', False), patch_artist=True, manage_ticks=False,
                          boxprops=dict(facecolor=colors[y_idx % len(colors)], alpha=0.7), medianprops=dict(color='k', lw=2))
         legend_handles.append(bp['boxes'][0])
-    plt.xticks(range(1, len(tick_labels) + 1), tick_labels)
+    rot = kwargs.get('xtick_rotation', 0)
+    plt.xticks(range(1, len(tick_labels) + 1), tick_labels, rotation=rot, ha='right' if rot else 'center',
+               rotation_mode='anchor' if rot else 'default')
     plt.xlim(0.5, len(tick_labels) + 0.5)
-    plt.axhline(0, color='k', lw=1)
+    if kwargs.get('zero_line', True):
+        plt.axhline(0, color='k', lw=1)
+    if kwargs.get('y_scale', None) is not None:
+        plt.yscale(kwargs.get('y_scale'))
 
     if len(y_funcs) > 1:
-        plt.legend(legend_handles, kwargs.get('labels', [y.name for y in y_funcs]))
+        plt.legend(legend_handles, kwargs.get('labels', [y.name for y in y_funcs]), **kwargs.get('legend_kwargs', {}))
     if kwargs.get('y_lim', None) is not None:
         plt.ylim(kwargs.get('y_lim'))
     plt.xlabel(kwargs.get('x_label', filters[0].metric_computer.name))
     plt.ylabel(kwargs.get('y_label', y_funcs[0].name))
     plt.title(kwargs.get('title', ''))
-    plt.grid(axis='y')
+    plt.grid(axis='y', which=kwargs.get('grid_which', 'major'))
+    if kwargs.get('decorate', None) is not None:
+        kwargs.get('decorate')(plt.gca())
     plt.tight_layout()
 
     if kwargs.get('file_name', None) is not None:
         print(f"Saving figure to {kwargs.get('file_name')}")
-        plt.savefig(settings.get('figure_folder', 'figures-thesis') + '/' + kwargs.get('file_name'), dpi=300)
+        save_figure(settings.get('figure_folder', 'figures-thesis') + '/' + kwargs.get('file_name'))
 
     if kwargs.get('show', False):
         plt.show()
 
 def visualize_distribution(df, metric, **kwargs):
-    plt.figure()
+    plt.figure(figsize=kwargs.get('figsize', None))
     
     metric_vals = metric.compute_metric(df)
     
@@ -160,7 +182,7 @@ def visualize_distribution(df, metric, **kwargs):
     
     if kwargs.get('file_name', None) is not None:
         print(f"Saving figure to {kwargs.get('file_name')}")
-        plt.savefig(settings.get('figure_folder', 'figures-thesis') + '/' + kwargs.get('file_name'), dpi=300)
+        save_figure(settings.get('figure_folder', 'figures-thesis') + '/' + kwargs.get('file_name'))
     
     if kwargs.get('show', False):
         plt.show()
