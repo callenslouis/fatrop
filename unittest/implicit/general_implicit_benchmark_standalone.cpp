@@ -32,7 +32,14 @@ using namespace fatrop;
 //   generalized_independent: dimensions as in generalized, but every solver gets its own random problem
 //                            and the implicit problem has a dense square J (the original benchmark)
 // Except in generalized_independent, the implicit problem is generated first and the reformulated and
-// accelerated problems are derived from it, so all solvers solve the same problem.
+// accelerated problems are derived from it, so all solvers solve the same problem. Its dynamics Jacobian
+// w.r.t. x[k+1] = (zeta, y) is J = [D 0; Phi -I] with D (nv x nz) and Phi (ne x nz) random: the implicit
+// equations only depend on the implicit states zeta, the explicit states are y = f(u, x, zeta).
+// Environment variables: FATROP_BENCH_PHI=<s> scales Phi (default 1, 0 gives Phi = 0, the same random numbers are
+// drawn in both cases), FATROP_BENCH_PHI_ROUTE=DR handles Phi with the D_R route on every stage (default: D_L
+// route where D has full column rank, see AugSystemSolver<ImplicitOcpType>::set_phi_dl_route),
+// FATROP_BENCH_RESIDUALS=1 also writes the relative KKT residuals of the implicit and reformulated solutions to
+// residuals_<mode>_<runs>.csv (only when all solvers solve the same problem).
 enum class ImplicitMode { generalized, fully_implicit, varying_implicit, generalized_independent };
 
 class BenchmarkManager
@@ -52,6 +59,10 @@ public:
     int max_dim = 30;
     bool constant_dimensions = true;
     bool use_generalization = USE_GENERALIZATION;
+    // scale of Phi = d(explicit dynamics)/d(implicit states of x[k+1]) in the implicit problem (FATROP_BENCH_PHI)
+    double phi_scale = 1.0;
+    // linsol_implicit_phi_dl_route of the implicit solver (FATROP_BENCH_PHI_ROUTE)
+    bool phi_dl_route = true;
     ImplicitMode implicit_mode = ImplicitMode::varying_implicit;
     bool SameProblemForAllSolvers() const { return implicit_mode != ImplicitMode::generalized_independent; }
 
@@ -444,9 +455,9 @@ public:
         }
     }
 
-    // Reformulate the implicit problem: the controls become [u; z] with x[k+1][0:nz] = -z, the explicit
-    // dynamics are kept, and the nv implicit dynamics equations become path constraints (after eliminating
-    // the explicit states). The primal solution (u, x) is the same for both problems.
+    // Reformulate the implicit problem: the controls become [u; z] with x[k+1][0:nz] = zeta = -z, the explicit
+    // dynamics y = f(u, x, zeta) are kept (they depend on z through Phi), and the nv implicit dynamics equations
+    // (which do not depend on y) become path constraints. The primal solution (u, x) is the same for both problems.
     // Implicit dynamics equations: [nv implicit equations | one explicit equation for every explicit state].
     template <typename JacT, typename HessT>
     void FillFromImplicitProblem(const ProblemInfo &info, JacT &jacobian, HessT &hessian,
@@ -489,23 +500,18 @@ public:
             if (k < K - 1){
                 const Index nx_next = nx[k + 1], ne = nx_next - nz_k, nv_k = nv[k];
                 const Index od = info.offsets_g_eq_dyn[k], od_i = info_i.offsets_g_eq_dyn[k];
-                // dynamics: x[k+1][0:nz] = -z, x[k+1][nz:] = explicit part of the implicit dynamics
+                // dynamics: x[k+1][0:nz] = -z, x[k+1][nz:] = y = BAbt_e^T [u; x] + Phi zeta + g_e with zeta = -z
                 for (Index l = 0; l < nz_k; ++l){ jacobian.BAbt[k](nu_k + l, l) = -1.0; rhs_g(od + l) = 0.; }
                 for (Index m = 0; m < ne; ++m){
                     for (Index i = 0; i < nu_k + nx_k; ++i){ jacobian.BAbt[k](idx(i), nz_k + m) = jac_i.BAbt[k](i, nv_k + m); }
+                    for (Index l = 0; l < nz_k; ++l){ jacobian.BAbt[k](nu_k + l, nz_k + m) = -jac_i.Jt[k](l, nv_k + m); } // -Phi^T
                     rhs_g(od + nz_k + m) = rhs_g_impl.value()(od_i + nv_k + m);
                 }
-                // implicit equations: -D z + (BAbt_z + BAbt_e C^T)^T [u; x] + (g_z + C g_e) = 0
+                // implicit equations (independent of y): -D z + BAbt_z^T [u; x] + g_z = 0
                 for (Index j = 0; j < nv_k; ++j){
                     for (Index l = 0; l < nz_k; ++l){ jacobian.Gg_eqt[k](nu_k + l, ng_k + j) = -jac_i.Jt[k](l, j); }
-                    for (Index i = 0; i < nu_k + nx_k; ++i){
-                        Scalar value = jac_i.BAbt[k](i, j);
-                        for (Index m = 0; m < ne; ++m){ value += jac_i.BAbt[k](i, nv_k + m) * jac_i.Jt[k](nz_k + m, j); }
-                        jacobian.Gg_eqt[k](idx(i), ng_k + j) = value;
-                    }
-                    Scalar value = rhs_g_impl.value()(od_i + j);
-                    for (Index m = 0; m < ne; ++m){ value += jac_i.Jt[k](nz_k + m, j) * rhs_g_impl.value()(od_i + nv_k + m); }
-                    rhs_g(info.offsets_g_eq_path[k] + ng_k + j) = value;
+                    for (Index i = 0; i < nu_k + nx_k; ++i){ jacobian.Gg_eqt[k](idx(i), ng_k + j) = jac_i.BAbt[k](i, j); }
+                    rhs_g(info.offsets_g_eq_path[k] + ng_k + j) = rhs_g_impl.value()(od_i + j);
                 }
             }
         }
@@ -529,6 +535,34 @@ public:
             }
         }
         return diff / std::max(scale, 1e-300);
+    }
+
+    // relative KKT residual of the augmented system that solve(info, jac, hess, D_x, D_s, f, g, x, mult) solves,
+    // [H + D_x, A^T; A, -diag(0, D_s)] [x; mult] = -[f; g]: max |residual| / max |term| (max norms)
+    template <typename JacT, typename HessT>
+    static double RelativeKKTResidual(const ProblemInfo &info, const JacT &jac, const HessT &hess, const VecRealView &D_x,
+                                      const VecRealView &D_s, const VecRealView &f, const VecRealView &g,
+                                      const VecRealView &x, const VecRealView &mult){
+        auto nrm = [](const VecRealView &v){
+            double m = 0.;
+            for (Index i = 0; i < v.m(); ++i){ m = std::max(m, std::abs(v(i))); }
+            return m;
+        };
+        const Index n_x = info.number_of_primal_variables, n_eq = info.number_of_eq_constraints;
+        const Index n_s = info.number_of_slack_variables, o_s = info.offset_g_eq_slack;
+        VecRealAllocated jx(n_eq), dsl(n_eq), rc(n_eq), hx(n_x), dxx(n_x), jtl(n_x), rg(n_x);
+        jac.apply_on_right(info, x, 0.0, jx, jx);
+        dsl = 0.;
+        dsl.block(n_s, o_s) = D_s * mult.block(n_s, o_s);
+        rc = 0.;
+        rc = rc + g + jx - dsl;
+        hess.apply_on_right(info, x, 0.0, hx, hx);
+        dxx = D_x * x;
+        jac.transpose_apply_on_right(info, mult, 0.0, jtl, jtl);
+        rg = 0.;
+        rg = rg + hx + dxx + jtl + f;
+        const double scale = std::max({nrm(jx), nrm(dsl), nrm(g), nrm(hx), nrm(dxx), nrm(jtl), nrm(f), 1e-300});
+        return std::max(nrm(rc), nrm(rg)) / scale;
     }
 
     void FillReformulatedSolver(){
@@ -752,13 +786,17 @@ public:
                 jacobian_impl.value().BAbt[k].block(nu + nx, n_dyn, 0, 0) =
                     ::test::random_matrix(nu + nx, n_dyn);
                 if (SameProblemForAllSolvers()){
-                    // J = [D C; 0 -I] with D nv x nz: the first nz states are implicit and appear in the nv implicit
-                    // equations, the others have explicit dynamics
-                    Index nz_k = nz[k], nv_k = nv[k];
+                    // J = [D 0; Phi -I] with D nv x nz and Phi ne x nz: the first nz states (zeta) are implicit and
+                    // appear in the nv implicit equations, the others (y) have explicit dynamics y = f(u, x, zeta)
+                    Index nz_k = nz[k], nv_k = nv[k], ne_k = nx_next - nz[k];
                     jacobian_impl.value().Jt[k].block(nx_next, n_dyn, 0, 0) = ::test::empty_matrix(nx_next, n_dyn);
-                    jacobian_impl.value().Jt[k].block(nx_next, nv_k, 0, 0) = ::test::random_matrix(nx_next, nv_k);   // [D C]^T
-                    jacobian_impl.value().Jt[k].block(nx_next - nz_k, nx_next - nz_k, nz_k, nv_k) =
-                        ::test::identity_matrix(nx_next - nz_k, -1);
+                    jacobian_impl.value().Jt[k].block(nz_k, nv_k, 0, 0) = ::test::random_matrix(nz_k, nv_k);   // D^T
+                    MatRealAllocated Phit = ::test::random_matrix(nz_k, ne_k);                               // Phi^T
+                    if (phi_scale != 1.0){
+                        for (Index i = 0; i < nz_k; ++i){ for (Index j = 0; j < ne_k; ++j){ Phit(i, j) *= phi_scale; } }
+                    }
+                    jacobian_impl.value().Jt[k].block(nz_k, ne_k, 0, nv_k) = Phit;
+                    jacobian_impl.value().Jt[k].block(ne_k, ne_k, nz_k, nv_k) = ::test::identity_matrix(ne_k, -1);
                 } else {
                     jacobian_impl.value().Jt[k].block(nx_next, nx_next, 0, 0) = ::test::random_matrix(nx_next, nx_next);
                 }
@@ -818,6 +856,7 @@ public:
         if (SameProblemForAllSolvers()){
             solver_impl.value().set_nb_of_implicit_states(std::vector<Index>(nz.begin(), nz.end() - 1));
         }
+        solver_impl.value().set_phi_dl_route(phi_dl_route);
     }
 
     void Randomize(){
@@ -864,6 +903,23 @@ int main(int argc, char **argv)
     {
         const char *full = std::getenv("FATROP_BENCH_FULL_MATRICES");
         bm.assemble_full_matrices = (full != nullptr && std::string(full) == "1");
+    }
+    {
+        const char *phi = std::getenv("FATROP_BENCH_PHI");
+        if (phi != nullptr){ bm.phi_scale = std::atof(phi); }
+        const char *route = std::getenv("FATROP_BENCH_PHI_ROUTE");
+        if (route != nullptr){
+            if (std::string(route) == "DR"){ bm.phi_dl_route = false; }
+            else if (std::string(route) != "DL"){
+                std::cerr << "FATROP_BENCH_PHI_ROUTE must be DL or DR" << std::endl;
+                return 1;
+            }
+        }
+    }
+    bool write_residuals = false;
+    {
+        const char *res = std::getenv("FATROP_BENCH_RESIDUALS");
+        write_residuals = (res != nullptr && std::string(res) == "1");
     }
     std::string mode = (argc > 1) ? argv[1] : "generalized";
     std::string file_name = "benchmark_results_" + mode + "_20000_thesis_non_square_optimized_code.csv";
@@ -925,6 +981,18 @@ int main(int argc, char **argv)
         f << "\n";
     }
     
+    std::ofstream f_res;
+    write_residuals = write_residuals && bm.SameProblemForAllSolvers();
+    if (write_residuals){
+        const std::string res_file = "residuals_" + mode + "_" + std::to_string(nb_runs) + ".csv";
+        if (std::filesystem::exists(res_file)){
+            std::cerr << "refusing to overwrite " << res_file << std::endl;
+            return 1;
+        }
+        f_res.open(res_file);
+        f_res << "K,nu,nx,ng,ng_ineq,nz,nv,diff_impl,diff_accel,res_impl,res_reform\n";
+    }
+
     int nb_consecutive_failures = 0;
     std::array<int, 4> order = {0, 1, 2, 3};
 
@@ -1082,6 +1150,17 @@ int main(int argc, char **argv)
             diff_impl = bm.RelativeDifferenceToReformulated(bm.info_impl.value(), bm.x_impl.value());
             diff_accel = bm.RelativeDifferenceToReformulated(bm.info_accel.value(), bm.x_accel.value());
             if (diff_impl > 1e-6 || diff_accel > 1e-6){ nb_mismatches++; }
+        }
+        if (write_residuals){
+            const double res_impl = BenchmarkManager::RelativeKKTResidual(bm.info_impl.value(), bm.jacobian_impl.value(),
+                bm.hessian_impl.value(), bm.D_x_impl.value(), bm.D_s_impl.value(), bm.rhs_x_impl.value(),
+                bm.rhs_g_impl.value(), bm.x_impl.value(), bm.mult_impl.value());
+            const double res_reform = BenchmarkManager::RelativeKKTResidual(bm.info_reform.value(), bm.jacobian_reform.value(),
+                bm.hessian_reform.value(), bm.D_x_reform.value(), bm.D_s_reform.value(), bm.rhs_x_reform.value(),
+                bm.rhs_g_reform.value(), bm.x_reform.value(), bm.mult_reform.value());
+            f_res << bm.K << "," << bm.nu[0] << "," << bm.nx[0] << "," << bm.ng[0] << "," << bm.ng_ineq[0] << ","
+                  << bm.nz[0] << "," << bm.nv[0] << "," << diff_impl << "," << diff_accel << "," << res_impl << ","
+                  << res_reform << "\n";
         }
 
         if (write_csv){

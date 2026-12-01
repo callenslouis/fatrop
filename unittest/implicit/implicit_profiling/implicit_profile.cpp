@@ -1,12 +1,13 @@
 // Profiling driver for AugSystemSolver<ImplicitOcpType> (the implicit recursion).
 //
-// Builds one implicit OCP with constant stage dimensions, J = [D C; 0 -I] (D nv x nz, optionally of reduced rank),
+// Builds one implicit OCP with constant stage dimensions, J = [D 0; Phi -I] (D nv x nz, optionally of reduced rank),
 // random data as in general_implicit_benchmark_standalone.cpp, and runs the factorizing solve (D_x, D_s) repeatedly.
 // Records per repetition the total time and the solver's own section timers (the fine-grained ones are only
 // updated when the library is built with -DPROFILE), and writes the solution of the last repetition (full precision)
 // for comparisons between builds.
 //
-// usage: implicit_profile <out_prefix> <reps> <name> <K> <nx> <nu> <nz> <nv> <ng> <ng_ineq> [rankD=-1] [warmup=3]
+// usage: implicit_profile <out_prefix> <reps> <name> <K> <nx> <nu> <nz> <nv> <ng> <ng_ineq> [rankD=-1] [warmup=3] [phi=0]
+//   phi scales Phi (ne x nz, random), the default phi = 0 gives Phi = 0, which the baseline library also accepts
 //   writes <out_prefix>_times.csv (one row per repetition) and <out_prefix>_solution.txt; refuses to overwrite.
 #include "../../random_matrix.hpp"
 #include "fatrop/linear_algebra/linear_algebra.hpp"
@@ -32,7 +33,7 @@ int main(int argc, char **argv)
 {
     if (argc < 11)
     {
-        std::cerr << "usage: implicit_profile <out_prefix> <reps> <name> <K> <nx> <nu> <nz> <nv> <ng> <ng_ineq> [rankD] [warmup]\n";
+        std::cerr << "usage: implicit_profile <out_prefix> <reps> <name> <K> <nx> <nu> <nz> <nv> <ng> <ng_ineq> [rankD] [warmup] [phi]\n";
         return 1;
     }
     const std::string prefix = argv[1];
@@ -42,6 +43,7 @@ int main(int argc, char **argv)
               NV = std::atoi(argv[8]), NG = std::atoi(argv[9]), NGI = std::atoi(argv[10]);
     const int rankD = (argc > 11) ? std::atoi(argv[11]) : -1;
     const int warmup = (argc > 12) ? std::atoi(argv[12]) : 3;
+    const double phi = (argc > 13) ? std::atof(argv[13]) : 0.0;
     const std::string f_times = prefix + "_times.csv", f_sol = prefix + "_solution.txt";
     for (const auto &fn : {f_times, f_sol})
         if (std::filesystem::exists(fn)) { std::cerr << "refusing to overwrite " << fn << "\n"; return 2; }
@@ -61,9 +63,10 @@ int main(int argc, char **argv)
         if (k < K - 1)
         {
             jac.BAbt[k].block(NU + NX, NDYN, 0, 0) = test::random_matrix(NU + NX, NDYN);
-            // Jt = J^T (nx_next x n_dyn): [D C]^T in the first nv columns, -I for the explicit states
+            // Jt = J^T (nx_next x n_dyn): D^T in the first nz rows of the first nv columns, Phi^T and -I in the
+            // columns of the explicit states
             jac.Jt[k].block(NX, NDYN, 0, 0) = test::empty_matrix(NX, NDYN);
-            jac.Jt[k].block(NX, NV, 0, 0) = test::random_matrix(NX, NV);
+            jac.Jt[k].block(NZ, NV, 0, 0) = test::random_matrix(NZ, NV);
             if (rankD >= 0)
             {
                 // D^T (rows 0..nz-1 of the first nv columns) of rank rankD
@@ -76,7 +79,14 @@ int main(int argc, char **argv)
                         jac.Jt[k](i, j) = s;
                     }
             }
-            if (NE > 0) jac.Jt[k].block(NE, NE, NZ, NV) = test::identity_matrix(NE, -1);
+            if (NE > 0)
+            {
+                MatRealAllocated phit = test::random_matrix(NZ, NE);
+                for (Index i = 0; i < NZ; ++i)
+                    for (Index j = 0; j < NE; ++j) phit(i, j) *= phi;
+                jac.Jt[k].block(NZ, NE, 0, NV) = phit;
+                jac.Jt[k].block(NE, NE, NZ, NV) = test::identity_matrix(NE, -1);
+            }
             hess.FuFx[k].block(NU + NX, NX, 0, 0) = test::random_matrix(NU + NX, NX);
             if (NE > 0) hess.FuFx[k].block(NU + NX, NE, 0, NZ) = test::empty_matrix(NU + NX, NE);
         }

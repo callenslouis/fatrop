@@ -1,8 +1,9 @@
 // AugSystemSolver<ImplicitOcpType>::solve_rhs has to solve the same system as the last solve, only for another
 // rhs (iterative refinement relies on this). These tests compare solve_rhs with solve and check the KKT residual
-// for OCPs with the structure J[k] = [D C; 0 -I] (nz implicit states, ne explicit states, nv implicit
-// equations), with inequalities, second order dynamics terms (FuFx) and rank deficient implicit blocks D (which
-// turn states into controls of the next stage), with and without the fast solve_rhs.
+// for OCPs with the structure J[k] = [D 0; Phi -I] (nz implicit states, ne explicit states, nv implicit
+// equations, explicit dynamics that depend on the implicit states through Phi or not), with inequalities, second
+// order dynamics terms (FuFx) and rank deficient implicit blocks D (which turn states into controls of the next
+// stage), with and without the fast solve_rhs. A nonzero top right block of J is not supported and has to throw.
 #include "fatrop/context/context.hpp"
 #include "fatrop/linear_algebra/linear_algebra.hpp"
 #include "fatrop/ocp/aug_system_solver.hpp"
@@ -29,6 +30,9 @@ namespace
         double D_x;      // primal regularization
         Index rank_D;    // rank of the implicit block D (-1: full rank)
         bool fast_path;  // linsol_implicit_rhs_fast_path
+        double phi = 0.; // scale of Phi (dependence of the explicit dynamics on the implicit states)
+        Index nv = 8;    // number of implicit equations (D is nv x nz, nz = 4: tall, square or wide)
+        bool dl_route = true; // linsol_implicit_phi_dl_route (only used when D has full column rank)
     };
 
     double rnd(std::mt19937 &gen, double a = -1., double b = 1.)
@@ -67,17 +71,14 @@ namespace
         return d;
     }
 
-    void run_case(const Case &c)
+    const Index nz = 4, ne = 2, nx = nz + ne, nu = 12, nv = 8, ng = 2;
+
+    // random OCP with J[k] = [D 0; Phi -I]
+    void fill_problem(const Case &c, std::mt19937 &gen, const std::vector<Index> &nus, Jacobian<ImplicitOcpType> &jac,
+                      Hessian<ImplicitOcpType> &hess)
     {
-        std::mt19937 gen(3);
-        const int K = 6;
-        const Index nz = 4, ne = 2, nx = nz + ne, nu = 12, nv = 8, ng = 2;
-        std::vector<Index> nxs(K, nx), nus(K, nu), ngs(K, ng), ngis(K, c.ng_ineq), ndyn(K - 1, nv + ne);
-        nus[K - 1] = 0;
-        ProblemDims dims(K, nus, nxs, ngs, ngis, ndyn);
-        ProblemInfo info(dims);
-        Jacobian<ImplicitOcpType> jac(dims);
-        Hessian<ImplicitOcpType> hess(dims);
+        const Index nv = c.nv;
+        const int K = static_cast<int>(nus.size());
         for (int k = 0; k < K; ++k)
         {
             const Index n = nus[k] + nx;
@@ -86,8 +87,14 @@ namespace
                 for (Index i = 0; i < n; ++i)
                     for (Index j = 0; j < nv + ne; ++j) jac.BAbt[k](i, j) = rnd(gen);
                 jac.Jt[k] = 0.;
-                for (Index i = 0; i < nx; ++i)
-                    for (Index j = 0; j < nv; ++j) jac.Jt[k](i, j) = rnd(gen); // [D C]^T
+                for (Index i = 0; i < nz; ++i)
+                    for (Index j = 0; j < nv; ++j) jac.Jt[k](i, j) = rnd(gen); // D^T
+                if (nv <= nz)
+                {
+                    // square or wide D: shift its diagonal, a 4 x 4 matrix with uniform entries is often so badly
+                    // conditioned that the residuals exceed the tolerance (with Phi = 0 as well)
+                    for (Index i = 0; i < nv; ++i) jac.Jt[k](i, i) += 2.0;
+                }
                 if (c.rank_D >= 0)
                 {
                     // D = P Q with P (nv x rank_D), Q (rank_D x nz)
@@ -102,7 +109,9 @@ namespace
                             jac.Jt[k](i, j) = d;
                         }
                 }
-                for (Index j = 0; j < ne; ++j) jac.Jt[k](nz + j, nv + j) = -1.0; // [0 -I]^T
+                for (Index j = 0; j < ne; ++j) jac.Jt[k](nz + j, nv + j) = -1.0; // -I
+                for (Index i = 0; i < nz; ++i)
+                    for (Index j = 0; j < ne; ++j) jac.Jt[k](i, nv + j) = c.phi * rnd(gen); // Phi^T
                 for (Index i = 0; i < n; ++i)
                     for (Index j = 0; j < nx; ++j) hess.FuFx[k](i, j) = c.fufx * rnd(gen, 0., 1.);
             }
@@ -117,6 +126,19 @@ namespace
             trtr_l(n, H, 0, 0, H, 0, 0);
             hess.RSQrqt[k].block(n, n, 0, 0) = H;
         }
+    }
+
+    void run_case(const Case &c)
+    {
+        std::mt19937 gen(3);
+        const int K = 6;
+        std::vector<Index> nxs(K, nx), nus(K, nu), ngs(K, ng), ngis(K, c.ng_ineq), ndyn(K - 1, c.nv + ne);
+        nus[K - 1] = 0;
+        ProblemDims dims(K, nus, nxs, ngs, ngis, ndyn);
+        ProblemInfo info(dims);
+        Jacobian<ImplicitOcpType> jac(dims);
+        Hessian<ImplicitOcpType> hess(dims);
+        fill_problem(c, gen, nus, jac, hess);
         VecRealAllocated D_x(info.number_of_primal_variables), D_s(info.number_of_slack_variables);
         VecRealAllocated f(info.number_of_primal_variables), g(info.number_of_eq_constraints);
         VecRealAllocated f2(info.number_of_primal_variables), g2(info.number_of_eq_constraints);
@@ -127,12 +149,12 @@ namespace
         AugSystemSolver<ImplicitOcpType> solver(info);
         solver.set_nb_of_implicit_states(nz);
         solver.set_rhs_fast_path(c.fast_path);
+        solver.set_phi_dl_route(c.dl_route);
         const Index n_x = info.number_of_primal_variables, n_m = info.number_of_eq_constraints;
         VecRealAllocated x1(n_x), m1(n_m), x2(n_x), m2(n_m), x3(n_x), m3(n_m), x4(n_x), m4(n_m);
-        const double tol = 1e-9;
-
         // solve_rhs with the rhs of the last solve gives the same solution
         ASSERT_EQ(solver.solve(info, jac, hess, D_x, D_s, f, g, x1, m1), LinsolReturnFlag::SUCCESS);
+        const double tol = 1e-9;
         solver.solve_rhs(info, jac, hess, D_s, f, g, x2, m2);
         EXPECT_NEAR(max_abs_diff(x1, x2), 0., tol);
         EXPECT_NEAR(max_abs_diff(m1, m2), 0., tol);
@@ -168,4 +190,47 @@ INSTANTIATE_TEST_SUITE_P(
         Case{0, 1.0, 0.0, 1.0, -1, true}, Case{0, 1.0, 0.5, 1.0, -1, true}, Case{3, 2.5, 0.0, 1.0, -1, true},
         Case{3, 2.5, 0.5, 1.0, -1, true}, Case{3, 2.5, 0.5, 0.0, -1, true}, Case{3, 2.5, 0.5, 1.0, -1, false},
         Case{0, 1.0, 0.5, 1.0, 3, true}, Case{3, 2.5, 0.0, 1.0, 3, true}, Case{3, 2.5, 0.5, 1.0, 3, true},
-        Case{3, 2.5, 0.5, 0.0, 2, true}, Case{3, 2.5, 0.5, 1.0, 2, false}));
+        Case{3, 2.5, 0.5, 0.0, 2, true}, Case{3, 2.5, 0.5, 1.0, 2, false},
+        // Phi != 0, tall full rank D (nv = 8 > nz = 4): D_L route
+        Case{0, 1.0, 0.0, 1.0, -1, true, 1.0}, Case{3, 2.5, 0.5, 1.0, -1, true, 1.0},
+        Case{3, 2.5, 0.5, 0.0, -1, true, 1.0}, Case{3, 2.5, 0.5, 1.0, -1, false, 1.0},
+        // rank deficient D: D_R route (also when the D_L route is requested)
+        Case{0, 1.0, 0.5, 1.0, 3, true, 1.0}, Case{3, 2.5, 0.5, 1.0, 3, true, 1.0},
+        Case{3, 2.5, 0.5, 0.0, 2, true, 1.0}, Case{3, 2.5, 0.5, 1.0, 2, false, 1.0},
+        // tall full rank D with the D_R route forced
+        Case{0, 1.0, 0.0, 1.0, -1, true, 1.0, 8, false}, Case{3, 2.5, 0.5, 1.0, -1, true, 1.0, 8, false},
+        Case{3, 2.5, 0.5, 1.0, -1, false, 1.0, 8, false},
+        // square D (nv = nz = 4, square J): D_L route, D_R route, rank deficient, Phi = 0
+        Case{0, 1.0, 0.0, 1.0, -1, true, 1.0, 4, true}, Case{3, 2.5, 0.5, 1.0, -1, true, 1.0, 4, true},
+        Case{3, 2.5, 0.5, 0.0, -1, false, 1.0, 4, true}, Case{3, 2.5, 0.5, 1.0, -1, true, 1.0, 4, false},
+        Case{3, 2.5, 0.5, 1.0, 3, true, 1.0, 4, true}, Case{3, 2.5, 0.5, 1.0, -1, true, 0.0, 4, true},
+        // wide D (nv = 3 < nz = 4, rank 3): D_R route
+        Case{3, 2.5, 0.5, 1.0, -1, true, 1.0, 3, true}, Case{3, 2.5, 0.5, 1.0, -1, false, 1.0, 3, true}));
+
+// J[k] = [D C; Phi -I] with C != 0 (implicit equations that depend on the explicit states) is not supported, neither
+// is an explicit equation that is not -y[i] + f(u, x, zeta) = 0
+TEST(ImplicitStructureTest, InvalidStructureThrows)
+{
+    for (int variant = 0; variant < 2; ++variant)
+    {
+        std::mt19937 gen(5);
+        const int K = 4;
+        std::vector<Index> nxs(K, nx), nus(K, nu), ngs(K, ng), ngis(K, 0), ndyn(K - 1, nv + ne);
+        nus[K - 1] = 0;
+        ProblemDims dims(K, nus, nxs, ngs, ngis, ndyn);
+        ProblemInfo info(dims);
+        Jacobian<ImplicitOcpType> jac(dims);
+        Hessian<ImplicitOcpType> hess(dims);
+        fill_problem(Case{0, 1.0, 0.5, 1.0, -1, true, 1.0}, gen, nus, jac, hess);
+        if (variant == 0) jac.Jt[1](nz + 1, 3) = 0.25; // C(3, 1) != 0
+        else jac.Jt[1](nz, nv + 1) = 0.25;              // explicit equation 1 depends on the explicit state 0
+        VecRealAllocated D_x(info.number_of_primal_variables), D_s(info.number_of_slack_variables);
+        VecRealAllocated f(info.number_of_primal_variables), g(info.number_of_eq_constraints);
+        VecRealAllocated x(info.number_of_primal_variables), m(info.number_of_eq_constraints);
+        for (Index i = 0; i < f.m(); ++i) { f(i) = rnd(gen); D_x(i) = 1.0; }
+        for (Index i = 0; i < g.m(); ++i) g(i) = rnd(gen);
+        AugSystemSolver<ImplicitOcpType> solver(info);
+        solver.set_nb_of_implicit_states(nz);
+        EXPECT_THROW(solver.solve(info, jac, hess, D_x, D_s, f, g, x, m), std::runtime_error);
+    }
+}

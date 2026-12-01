@@ -5051,6 +5051,8 @@ AugSystemSolver<ImplicitOcpType>::AugSystemSolver(const ProblemInfo &info) : Mod
     nb_implicit_states.resize(std::max(K - 1, 0));
     for (int k = 0; k < K - 1; ++k){ nb_implicit_states[k] = info.dims.number_of_states[k + 1]; }
     structured_stage.assign(nb_implicit_states.size(), false);
+    phi_nonzero.assign(nb_implicit_states.size(), false);
+    phi_dl.assign(nb_implicit_states.size(), false);
     FuFx_width.assign(nb_implicit_states.size(), -1);
     Gg_eqt_saved.assign(K, false);
     Gg_ineqt_saved.assign(K, false);
@@ -5070,6 +5072,8 @@ void AugSystemSolver<ImplicitOcpType>::register_options(OptionRegistry &registry
                                  &AugSystemSolver<ImplicitOcpType>::set_nb_of_implicit_states),
                              this);
     registry.register_option("linsol_implicit_rhs_fast_path", &AugSystemSolver<ImplicitOcpType>::set_rhs_fast_path,
+                             this);
+    registry.register_option("linsol_implicit_phi_dl_route", &AugSystemSolver<ImplicitOcpType>::set_phi_dl_route,
                              this);
 }
 
@@ -5362,6 +5366,16 @@ void AugSystemSolver<ImplicitOcpType>::PreProcessRhs(const ProblemInfo &info, co
             gemv_n(nu + nx, ng_ineq, 1.0, jacobian.Gg_ineqt[k], 0, 0, w, 0, 1.0, f_out, offs_u_out, f_out, offs_u_out);
             veccp(ng_ineq, g, info.offsets_g_eq_slack[k], g_out, modified_info.offsets_g_eq_slack[k]);
         }
+        // explicit states of stage k replaced by y~ = y - Phi zeta (PreProcess: columns of RSQrqt[k], incl. its last
+        // row, times D_R^-1): f_zeta += Phi^T f_y
+        if (k > 0 && phi_nonzero[k - 1] && !phi_dl[k - 1]){
+            const Index nz_p = std::min(nb_implicit_states[k - 1], nx);
+            const Index ne_p = nx - nz_p;
+            const Index nv_p = info.dims.number_of_dyn_constraints[k - 1] - ne_p;
+            const Index offs_x_out = offs_u_out + nu;
+            gemv_n(nz_p, ne_p, 1.0, jacobian.Jt[k - 1], 0, nv_p, f_out, offs_x_out + nz_p, 1.0, f_out, offs_x_out,
+                   f_out, offs_x_out);
+        }
         // path constraints of the original problem
         veccp(ng, g, info.offsets_g_eq_path[k], g_out, modified_info.offsets_g_eq_path[k]);
         if (k == K - 1) continue;
@@ -5375,10 +5389,7 @@ void AugSystemSolver<ImplicitOcpType>::PreProcessRhs(const ProblemInfo &info, co
         const Index r = jacobian.J_ranks[k] - ne; // == nz
         veccp(n_dyn, g, info.offsets_g_eq_dyn[k], b, 0);
         if (nv > 0){
-            if (ne > 0){
-                // eliminate the explicit states: b_z += C b_e
-                gemv_t(ne, nv, 1.0, jacobian.Jt[k], nz, 0, b, nv, 1.0, b, 0, b, 0);
-            }
+            // (the implicit equations do not depend on the explicit states, J = [D 0; Phi -I])
             jacobian.Pl_pre[k].apply(r, &b.vec(), 0);                                    // * P_l
             trsv_utu(r, jacobian.Jt_LU[k], 0, 0, b, 0, b, 0);                           // * L1^-1
             if (nv > r){
@@ -5394,6 +5405,10 @@ void AugSystemSolver<ImplicitOcpType>::PreProcessRhs(const ProblemInfo &info, co
             for (Index i = 0; i < ne; ++i){ b(r + i) = b(nv + i); }
         }
         jacobian.Pr_pre[k].apply_inverse(r, &b.vec(), 0);                                // * P_r^T
+        if (phi_dl[k]){
+            // D_L route: b_e += Phi b_z (b_z of the transformed implicit equations, in the order of zeta)
+            gemv_t(nz, ne, 1.0, jacobian.Jt[k], 0, nv, b, 0, 1.0, b, r, b, r);
+        }
         veccp(r + ne, b, 0, g_out, modified_info.offsets_g_eq_dyn[k]);
     }
 }
@@ -5438,19 +5453,24 @@ namespace
             for (Index q = 0; q < q_end; ++q) pb[q] = pa[q];
         }
     }
-    // true if the first m entries of column j of A are -1 at row i_one and 0 elsewhere (panel-major storage)
-    bool is_minus_unit_column(const MatRealAllocated &A, const Index m, const Index j, const Index i_one)
+    // first row i in [i0, i0 + m) of column j of A that differs from -1 (at row i_one) or 0 (elsewhere), i0 + m if
+    // there is none; i_one = -1: all entries have to be zero (direct access to the panel-major storage)
+    Index first_mismatch_in_column(const MatRealAllocated &A, const Index i0, const Index m, const Index j,
+                                   const Index i_one)
     {
         const MAT &M = A.mat();
         const Index ps = D_PS;
-        for (Index p = 0; p < m; p += ps)
+        const Index i_end = i0 + m;
+        for (Index i = i0; i < i_end;)
         {
+            const Index p = (i / ps) * ps;
             const double *col = M.pA + p * M.cn + j * ps;
-            const Index q_end = std::min(ps, m - p);
-            for (Index q = 0; q < q_end; ++q)
-                if (col[q] != ((p + q == i_one) ? -1.0 : 0.0)) return false;
+            const Index q_end = std::min(ps, i_end - p);
+            for (Index q = i - p; q < q_end; ++q)
+                if (col[q] != ((p + q == i_one) ? -1.0 : 0.0)) return p + q;
+            i = p + q_end;
         }
-        return true;
+        return i_end;
     }
     // true if the first m entries of column j of A are zero (direct access to the panel-major storage)
     bool is_zero_column(const MatRealAllocated &A, const Index m, const Index j)
@@ -5612,25 +5632,42 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
         int nu_next = number_of_controls[k + 1];
         // J[k] is n_dyn x nx_next (Jt[k] = J[k]^T and BAbt[k] have n_dyn columns)
         const int n_dyn = info.dims.number_of_dyn_constraints[k];
-        // structure J = [D C; 0 -I]: the first nz states of x[k+1] are implicit and appear in the first nv dynamics
-        // constraints (D is nv x nz), the ne explicit states satisfy -x[k+1][nz + i] + ... = 0 (constraint nv + i)
+        // structure J = [D 0; Phi -I]: the first nz states of x[k+1] (zeta) are implicit and appear in the first nv
+        // dynamics constraints (D is nv x nz), the ne explicit states y satisfy -y[i] + f_i(u, x, zeta) = 0
+        // (constraint nv + i, Phi = df/dzeta is ne x nz, Phi^T is stored in Jt[k][0:nz, nv:])
         const int nz = std::min(nb_implicit_states[k], static_cast<Index>(nx_next));
         const int ne = nx_next - nz;
         const int nv = n_dyn - ne;
-        // the structure is given by the user (set_nb_of_implicit_states), so check it
-        if (nv >= 0){
+        phi_nonzero[k] = false;
+        phi_dl[k] = false;
+        // the structure is given by the user (set_nb_of_implicit_states), so check it (and detect Phi = 0 on the way)
+        if (nv >= 0 && ne > 0){
+            bool phi_nz = false;
             for (int j = 0; j < ne; j++){
-                if (is_minus_unit_column(jacobian.Jt[k], nx_next, nv + j, nz + j)) continue;
-                for (int i = 0; i < nx_next; i++){
-                    if (jacobian.Jt[k](i, nv + j) != ((i == nz + j) ? -1.0 : 0.0)){
-                        throw std::runtime_error("The dynamics of stage " + std::to_string(k) + " do not have the "
-                            "structure J = [D C; 0 -I] for " + std::to_string(nz) + " implicit states: the explicit "
-                            "dynamics equation " + std::to_string(nv + j) + " must read -x[k+1][" +
-                            std::to_string(nz + j) + "] + f(x[k], u[k]) = 0 (check linsol_nb_of_implicit_states and "
-                            "the order of the states and dynamics equations).");
-                    }
+                const Index i_bad = first_mismatch_in_column(jacobian.Jt[k], nz, ne, nv + j, nz + j);
+                if (i_bad < nx_next){
+                    throw std::runtime_error("The dynamics of stage " + std::to_string(k) + " do not have the "
+                        "structure J = [D 0; Phi -I] for " + std::to_string(nz) + " implicit states: the explicit "
+                        "dynamics equation " + std::to_string(nv + j) + " must read -x[k+1][" +
+                        std::to_string(nz + j) + "] + f(x[k], u[k], x[k+1][0:" + std::to_string(nz) + "]) = 0, but "
+                        "its coefficient of x[k+1][" + std::to_string(i_bad) + "] is " +
+                        std::to_string(jacobian.Jt[k](i_bad, nv + j)) + " (check linsol_nb_of_implicit_states and "
+                        "the order of the states and dynamics equations).");
+                }
+                if (!phi_nz){ phi_nz = first_mismatch_in_column(jacobian.Jt[k], 0, nz, nv + j, -1) < nz; }
+            }
+            for (int j = 0; j < nv; j++){
+                const Index i_bad = first_mismatch_in_column(jacobian.Jt[k], nz, ne, j, -1);
+                if (i_bad < nx_next){
+                    throw std::runtime_error("The dynamics of stage " + std::to_string(k) + " do not have the "
+                        "structure J = [D 0; Phi -I] for " + std::to_string(nz) + " implicit states: the implicit "
+                        "dynamics equation " + std::to_string(j) + " depends on the explicit state x[k+1][" +
+                        std::to_string(i_bad) + "] (coefficient " + std::to_string(jacobian.Jt[k](i_bad, j)) +
+                        "). Implicit equations may only depend on the implicit states x[k+1][0:" + std::to_string(nz) +
+                        "] (substitute the explicit states, or treat them as implicit states).");
                 }
             }
+            phi_nonzero[k] = phi_nz;
         }
 
         int rank = -1;
@@ -5639,7 +5676,7 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
         auto inner_stop = std::chrono::high_resolution_clock::now();
         #endif
         if (nv >= 0){
-            // decompose the implicit block D of J = [D C; 0 -I], P_l D P_r = [L1 0; L2 I] [U1 U2; 0 0]
+            // decompose the implicit block D of J = [D 0; Phi -I], P_l D P_r = [L1 0; L2 I] [U1 U2; 0 0]
             gecp(nz, nv, jacobian.Jt[k], 0, 0, jacobian.Jt_LU[k], 0, 0);
             lu_fact_transposed(nv, nz, nz, rank, jacobian.Jt_LU[k], jacobian.Pl_pre[k], jacobian.Pr_pre[k], lu_fact_tol);
         }
@@ -5649,18 +5686,23 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
         inner_start = std::chrono::high_resolution_clock::now();
         #endif
         if (nv >= 0){
-            // The explicit states are x[k+1][nz:] = [B A b]_e^T [u; x; 1]. Eliminating them from the implicit
-            // equations gives D x[k+1][0:nz] + [B A b]_z~^T [u; x; 1] = 0 with [B A b]_z~ = [B A b]_z + [B A b]_e C^T.
-            // With rank r of D:
-            //  - r implicit equations determine r implicit states (y1 = P_r^T x[k+1][0:nz])
-            //  - the other nv - r implicit equations become path constraints of stage k
-            //  - the other nz - r implicit states (y2) become controls of stage k+1
-            // The explicit states and their dynamics are left as they are.
+            // J = D_L diag(-I, 0) D_R with D_L = [0 Z_L; I 0] (a permutation) and D_R = [-Phi I; Z_R 0], i.e. the
+            // states of stage k+1 become x~ = D_R x[k+1] = (y - Phi zeta, Z_R zeta):
+            //  - the implicit equations D zeta + [B A b]_z^T [u; x; 1] = 0 are multiplied by Z_L^-1 (LU of D, rank r):
+            //    r of them determine r implicit states (y1 = P_r^T zeta), the other nv - r become path constraints
+            //    of stage k, and the other nz - r implicit states (y2) become controls of stage k+1
+            //  - the explicit equations read -y~ + [B A b]_e^T [u; x; 1] = 0 with y~ = y - Phi zeta, so they are left
+            //    as they are; with Phi != 0, the matrices acting on x[k+1] are multiplied by [I 0; Phi I] first
+            // When D has full column rank (r == nz), Phi != 0 is handled by the D_L route instead (default, see
+            // set_phi_dl_route): D_L = [0 Z_L; I X Z_L] with X = Phi Z_R^-1 [-I 0] Z_L^-1 and D_R = [0 I; Z_R 0], i.e.
+            // Phi times the transformed implicit equations is added to the explicit ones, stage k+1 is not touched.
             const int r = rank;
             #ifdef PROFILE
             auto t_struct_ = std::chrono::high_resolution_clock::now();
             #endif
             structured_stage[k] = true;
+            // Phi != 0 and D of full column rank: D_L route (see set_phi_dl_route), otherwise D_R route
+            phi_dl[k] = phi_nonzero[k] && use_phi_dl_route && (r == nz);
             jacobian.J_ranks[k] = r + ne;
             jacobian.nb_new_controls[k] = nz - r;
             dims_modified = dims_modified || (r < nv) || (r < nz);
@@ -5672,11 +5714,6 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
                     "that can be used to satisfy them.");
             }
             if (nv > 0){
-                if (ne > 0){
-                    // eliminate the explicit states from the implicit equations: BAbt_z += BAbt_e * C^T
-                    gemm_nn(nu + nx + 1, nv, ne, 1.0, jacobian.BAbt[k], 0, nv, jacobian.Jt[k], nz, 0, 1.0,
-                            jacobian.BAbt[k], 0, 0, jacobian.BAbt[k], 0, 0);
-                }
                 // * P_l: the implicit equations (columns 0:nv) in pivot order are gathered into W (free in the
                 // structured case) and the first triangular solve reads them from there, instead of swapping the
                 // columns of BAbt in place (same values: trsm and gemm_nt round independently of column offsets)
@@ -5719,8 +5756,45 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
                 }
             }
             FATROP_STRUCT_LAP(1)
+            if (phi_nonzero[k] && !phi_dl[k]){
+                // D_R route, substitution y~ = y - Phi zeta, x[k+1] = [I 0; Phi I] [zeta; y~]: every matrix acting on x[k+1] is
+                // multiplied by [I 0; Phi I] (rows: M_zeta += Phi^T M_y, columns: M_zeta += M_y Phi), before the
+                // implicit states are transformed below (Phi^T = Jt[k][0:nz, nv:nv+ne])
+                const MatRealAllocated &Jt = jacobian.Jt[k];
+                SaveGg_eqt(info, jacobian, k + 1);
+                if (k < K - 2){ SaveFuFx(info, hessian, k + 1); }
+                // hessian of stage k+1 (the columns include the last row: q_zeta += Phi^T q_y); the regularization above
+                // only updated its lower triangle, so copy it to the upper one first
+                MatRealAllocated &RSQ = hessian.RSQrqt[k + 1];
+                trtr_l(nu_next + nx_next, RSQ, 0, 0, RSQ, 0, 0);
+                gemm_nn(nz, nu_next + nx_next, ne, 1.0, Jt, 0, nv, RSQ, nu_next + nz, 0, 1.0, RSQ, nu_next, 0,
+                        RSQ, nu_next, 0);
+                gemm_nt(nu_next + nx_next + 1, nz, ne, 1.0, RSQ, 0, nu_next + nz, Jt, 0, nv, 1.0, RSQ, 0, nu_next,
+                        RSQ, 0, nu_next);
+                // hessian contribution of the dynamics of stage k (columns x[k+1]): its columns of y are zero when the
+                // dynamics are linear in y (as the structure of J suggests), trailing zero columns are skipped
+                Index ne_f = ne;
+                while (ne_f > 0 && is_zero_column(hessian.FuFx[k], nu + nx, nz + ne_f - 1)){ ne_f--; }
+                if (ne_f > 0){
+                    SaveFuFx(info, hessian, k);
+                    gemm_nt(nu + nx, nz, ne_f, 1.0, hessian.FuFx[k], 0, nz, Jt, 0, nv, 1.0, hessian.FuFx[k], 0, 0,
+                            hessian.FuFx[k], 0, 0);
+                }
+                // dynamics of stage k+1 (rows x[k+1])
+                if (k < K - 2){
+                    gemm_nn(nz, info.dims.number_of_dyn_constraints[k + 1], ne, 1.0, Jt, 0, nv, jacobian.BAbt[k+1],
+                            nu_next + nz, 0, 1.0, jacobian.BAbt[k+1], nu_next, 0, jacobian.BAbt[k+1], nu_next, 0);
+                    gemm_nn(nz, number_of_states[k + 2], ne, 1.0, Jt, 0, nv, hessian.FuFx[k+1], nu_next + nz, 0, 1.0,
+                            hessian.FuFx[k+1], nu_next, 0, hessian.FuFx[k+1], nu_next, 0);
+                }
+                // equality constraints of stage k+1 (rows x[k+1])
+                gemm_nn(nz, info.dims.number_of_eq_constraints[k + 1], ne, 1.0, Jt, 0, nv, jacobian.Gg_eqt[k+1],
+                        nu_next + nz, 0, 1.0, jacobian.Gg_eqt[k+1], nu_next, 0, jacobian.Gg_eqt[k+1], nu_next, 0);
+                FATROP_STRUCT_LAP(10)
+            }
             if (r == nz){
-                // all implicit states are determined: keep their order, which leaves stage k+1 untouched
+                // all implicit states are determined: keep their order, which leaves stage k+1 untouched (apart from
+                // the substitution y~ = y - Phi zeta above)
                 // * P_r^T: columns 0:r of the result (in W when nv > 0) are scattered into BAbt in the order that
                 // Pr_pre.apply_inverse_on_cols would produce
                 col_perm.resize(r);
@@ -5734,6 +5808,15 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
                     jacobian.Pr_pre[k].apply_inverse_on_cols(r, &jacobian.BAbt[k].mat());
                 }
                 FATROP_STRUCT_LAP(2)
+                if (phi_dl[k]){
+                    // D_L route: the transformed implicit equations read -zeta + BAbt[k][:, 0:nz]^T [u; x; 1] = 0 (in the
+                    // order of zeta), adding Phi times them to the explicit equations Phi zeta - y + ... = 0 eliminates
+                    // zeta: -y + (BAbt_e + BAbt[k][:, 0:nz] Phi^T)^T [u; x; 1] = 0 (the explicit equations are in the
+                    // columns nz:nz+ne of BAbt[k] here, the last row is the rhs)
+                    gemm_nn(nu + nx + 1, ne, nz, 1.0, jacobian.BAbt[k], 0, 0, jacobian.Jt[k], 0, nv, 1.0,
+                            jacobian.BAbt[k], 0, nz, jacobian.BAbt[k], 0, nz);
+                    FATROP_STRUCT_LAP(10)
+                }
             } else {
                 // states of stage k+1: [y1~; x_e], controls of stage k+1: [u; y2]; this is the transformation of
                 // the general case below restricted to the implicit states
@@ -5800,7 +5883,8 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
             continue;
         }
 
-        // general case (J does not have the structure [D C; 0 -I] for the given number of implicit states):
+        // general case (nv = n_dyn - ne < 0: J does not have the structure [D 0; Phi -I] for the given number of
+        // implicit states):
         // factorize the full n_dyn x nx_next matrix J, P_l J P_r = [L1 0; L2 I] [U1 U2; 0 0] with rank r. Then
         //  - r dynamics constraints determine r states,
         //  - the remaining n_dyn - r constraints no longer depend on x[k+1] and become path constraints of stage k,
@@ -5973,8 +6057,10 @@ const ProblemInfo &AugSystemSolver<ImplicitOcpType>::PreProcess(const ProblemInf
     #endif
     // the dimensions only change when some J does not have full rank n_dyn = nx_next; the modified problem
     // has one dynamics constraint for every state (n_dyn = nx_next = rank)
-    // fast solve_rhs: when every stage is structured with a full rank D, the preprocessing only changes BAbt
-    // (and the rhs), so the next solve_rhs calls can reuse BAbt and only transform the rhs (PreProcessRhs)
+    // fast solve_rhs: when every stage is structured with a full rank D, the variables are not reordered and
+    // ModifiedAugSystemSolver::solve_rhs only needs BAbt of all the preprocessed matrices (the other ones only enter
+    // through its stored factorization), so the next solve_rhs calls can reuse BAbt and only transform the rhs
+    // (PreProcessRhs, including the substitution y~ = y - Phi zeta for f when Phi != 0)
     if (factorization && D_eq == nullptr && use_rhs_fast_path){
         bool fast = true;
         for (int k = 0; k < K - 1 && fast; ++k){
@@ -6083,7 +6169,7 @@ void AugSystemSolver<ImplicitOcpType>::PostProcess(const ProblemInfo &info,
 
         // states (copy existing states, and append additional states treated as controls)
         if (k > 0 && structured_stage[k-1]){
-            // modified states [y1~; x_e] and controls [u; y2] -> [y1~; y2; x_e]
+            // modified states [y1~; y~] and controls [u; y2] -> [y1~; y2; y~] (y~ = y - Phi zeta)
             const Index nz = std::min(nb_implicit_states[k-1], info.dims.number_of_states[k]);
             const Index ne = info.dims.number_of_states[k] - nz;
             const Index r = jacobian.J_ranks[k-1] - ne;
@@ -6157,12 +6243,25 @@ void AugSystemSolver<ImplicitOcpType>::PostProcess(const ProblemInfo &info,
             const Index r = jacobian.J_ranks[k-1] - ne;
             const Index offs_dyn = info.offsets_g_eq_dyn[k-1];
             const Index offs_x = info.offsets_primal_x[k];
+            // x[k] = D_R^-1 x~, i.e. zeta = Z_R^-1 zeta~ and y = y~ + Phi zeta
             if (r < nz){
-                // y1 = y1~ - U1^-1 U2 y2, x[k][0:nz] = P_r [y1; y2]
+                // y1 = y1~ - U1^-1 U2 y2, zeta = x[k][0:nz] = P_r [y1; y2]
                 gemv_t(nz - r, r, 1.0, jacobian.U1U2t[k-1], 0, 0, x, offs_x + r, 1.0, x, offs_x, x, offs_x);
                 jacobian.Pr_pre[k-1].apply_inverse(r, &x.vec(), offs_x);
             }
+            if (phi_nonzero[k-1] && !phi_dl[k-1]){
+                // D_R route: explicit states y = y~ + Phi zeta (Phi^T = Jt[k-1][0:nz, nv:nv+ne])
+                gemv_t(nz, ne, 1.0, jacobian.Jt[k-1], 0, nv, x, offs_x, 1.0, x, offs_x + nz, x, offs_x + nz);
+            }
+            // multipliers: pi = D_L^-T pi~, i.e. the multipliers of the explicit equations are kept, those of the
+            // implicit equations are transformed with the LU factors of D
             if (nv > 0){
+                if (phi_dl[k-1]){
+                    // D_L route: the modified explicit equations are E_e + Phi E~_z, so the multipliers of the
+                    // transformed implicit equations E~_z (in the order of zeta) are lambda~_z + Phi^T lambda_e
+                    gemv_n(nz, ne, 1.0, jacobian.Jt[k-1], 0, nv, eq_mult, offs_dyn + nv, 1.0, eq_mult, offs_dyn,
+                           eq_mult, offs_dyn);
+                }
                 // multipliers of the implicit equations: P_l^T [L1 0; L2 I]^-T [-U1^-T lambda_1; lambda_2]
                 if (r == nz){
                     // the dynamics of the implicit states were kept in the original order
@@ -6172,11 +6271,6 @@ void AugSystemSolver<ImplicitOcpType>::PostProcess(const ProblemInfo &info,
                 vecsc(r, -1.0, eq_mult, offs_dyn);
                 trsv_unu(r, nv, jacobian.Jt_LU[k-1], 0, 0, eq_mult, offs_dyn, eq_mult, offs_dyn);
                 jacobian.Pl_pre[k-1].apply_inverse(r, &eq_mult.vec(), offs_dyn);
-                // multipliers of the explicit equations: lambda_e + C^T * lambda_z
-                if (ne > 0){
-                    gemv_n(ne, nv, 1.0, jacobian.Jt[k-1], nz, 0, eq_mult, offs_dyn, 1.0,
-                           eq_mult, offs_dyn + nv, eq_mult, offs_dyn + nv);
-                }
             }
         }
         else if (k > 0){

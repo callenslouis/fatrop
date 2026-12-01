@@ -711,13 +711,15 @@ namespace fatrop
         /**
          * @brief Sets the number of states of x[k+1] that appear implicitly in the dynamics.
          *
-         * The first nz states of x[k+1] are implicit, the remaining ne = nx[k+1] - nz states are
-         * explicit. The first nv = n_dyn[k] - ne dynamics equations are implicit and can depend on all
-         * states, the explicit equation nv + i only contains x[k+1][nz + i], with coefficient -1:
-         * J = [D C; 0 -I] with D of size nv x nz (nv can differ from nz). In terms of Jt[k] = J^T this
-         * means Jt[k][0:nz, nv:] = 0 and Jt[k][nz:, nv:] = -I. Only D is factorized: with rank r, r
-         * implicit equations determine r implicit states, the other nv - r implicit equations become
-         * path constraints and the other nz - r implicit states become controls of the next stage.
+         * The first nz states of x[k+1] (zeta) are implicit, the remaining ne = nx[k+1] - nz states (y) are
+         * explicit. The first nv = n_dyn[k] - ne dynamics equations are implicit and only depend on zeta,
+         * the explicit equation nv + i reads -y[i] + f_i(u[k], x[k], zeta) = 0:
+         * J = [D 0; Phi -I] with D of size nv x nz (nv can differ from nz) and Phi of size ne x nz. In terms
+         * of Jt[k] = J^T this means Jt[k][nz:, 0:nv] = 0 (checked, a nonzero block throws) and
+         * Jt[k][nz:, nv:] = -I (checked), Jt[k][0:nz, nv:] = Phi^T is arbitrary. Only D is factorized: with
+         * rank r, r implicit equations determine r implicit states, the other nv - r implicit equations
+         * become path constraints and the other nz - r implicit states become controls of the next stage.
+         * The explicit states are replaced by y - Phi zeta in the modified problem (skipped when Phi = 0).
          * By default all states are implicit (J = D). If nv < 0, the full J is factorized.
          * @param nz Number of implicit states, the same for every stage (clipped to nx[k+1]).
          */
@@ -734,6 +736,19 @@ namespace fatrop
          */
         void set_rhs_fast_path(const bool &value) { use_rhs_fast_path = value; }
 
+        /**
+         * @brief Chooses how Phi != 0 (J = [D 0; Phi -I]) is handled on stages where D has full column rank
+         * (rank nz) (option linsol_implicit_phi_dl_route, default true).
+         *
+         * true: D_L route. Phi Z_R^-1 [-I 0] Z_L^-1 times the implicit equations is subtracted from the explicit
+         * equations (D_L = [0 Z_L; I X Z_L], D_R a permutation), i.e. y = f(u, x, zeta(u, x)) is substituted into the
+         * explicit dynamics of stage k: one product on BAbt[k], stage k+1 is left untouched.
+         * false: D_R route on every stage. The explicit states are replaced by y - Phi zeta (D_L a permutation,
+         * D_R = [-Phi I; Z_R 0]), which transforms all matrices acting on x[k+1]. Stages where D has rank < nz always
+         * use the D_R route.
+         */
+        void set_phi_dl_route(const bool &value) { use_phi_dl_route = value; }
+
         std::chrono::nanoseconds duration_preprocess = std::chrono::nanoseconds(0);
         std::chrono::nanoseconds duration_preprocess_jac = std::chrono::nanoseconds(0);
         std::chrono::nanoseconds duration_preprocess_hess = std::chrono::nanoseconds(0);
@@ -748,8 +763,9 @@ namespace fatrop
         std::chrono::nanoseconds duration_decomp_store = std::chrono::nanoseconds(0);
         // structured stages of PreProcess (only with PROFILE): 0 BAbt transformation, 1 implicit equations -> path
         // constraints, 2 P_r^T on BAbt (r == nz), 3 saving matrices, 4 RSQrqt[k+1], 5 FuFx[k] -> GuGx[k],
-        // 6 BAbt[k+1] and FuFx[k+1] rows, 7 Gg_eqt[k+1] rows, 8 states -> controls (TreatStatesAsInputs), 9 FuFx width
-        std::chrono::nanoseconds duration_structured[10] = {};
+        // 6 BAbt[k+1] and FuFx[k+1] rows, 7 Gg_eqt[k+1] rows, 8 states -> controls (TreatStatesAsInputs), 9 FuFx width,
+        // 10 substitution y~ = y - Phi zeta (only for Phi != 0)
+        std::chrono::nanoseconds duration_structured[11] = {};
         std::chrono::nanoseconds duration_preprocess_info = std::chrono::nanoseconds(0);
         std::chrono::nanoseconds duration_preprocess_modify_rhs = std::chrono::nanoseconds(0);
         std::chrono::nanoseconds duration_solve = std::chrono::nanoseconds(0);
@@ -836,8 +852,16 @@ namespace fatrop
 
         // number of implicit states of x[k+1] (see set_nb_of_implicit_states)
         std::vector<Index> nb_implicit_states;
-        // true when J[k] = [D C; 0 -I] was handled by factorizing only the implicit block D
+        // true when J[k] = [D 0; Phi -I] was handled by factorizing only the implicit block D
         std::vector<bool> structured_stage;
+        // structured stages: true when Phi (the dependence of the explicit dynamics on the implicit states of
+        // x[k+1]) is nonzero, determined in PreProcess while checking the structure of J[k]. Only then are the
+        // matrices of stage k+1 (and the columns of FuFx[k]) transformed by D_R^-1 = [I 0; Phi I].
+        std::vector<bool> phi_nonzero;
+        // structured stages with Phi != 0 that use the D_L route (rank of D == nz and use_phi_dl_route), see
+        // set_phi_dl_route; the other stages with Phi != 0 use the D_R route
+        std::vector<bool> phi_dl;
+        bool use_phi_dl_route = true;
         // true when the modified problem has other dimensions than the original one, i.e. when some
         // dynamics constraints are treated as path constraints or some states as controls
         // (rank(J[k]) < n_dyn[k] or rank(J[k]) < nx[k+1])
@@ -850,8 +874,9 @@ namespace fatrop
 
         // fast solve_rhs (see set_rhs_fast_path)
         bool use_rhs_fast_path = true;
-        // set by the preprocessing of solve: true when every stage is structured with a full rank D, so that
-        // the matrices of the modified problem only differ from the original ones in BAbt (cached below)
+        // set by the preprocessing of solve: true when every stage is structured with a full rank D, so that the
+        // variables of the modified problem are those of the original one up to the substitution y - Phi zeta
+        // (solve_rhs then only needs the preprocessed BAbt, cached below, and the transformed rhs)
         bool rhs_fast_path_valid = false;
         std::vector<MatRealAllocated> BAbt_preprocessed;
         std::vector<VecRealAllocated> v_rhs_dyn;  // dynamics rhs of one stage
