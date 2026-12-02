@@ -87,7 +87,11 @@ RUN cmake --version
 # NOTE: the cp_opt kernel and the optimized blocked LU in unittest/implicit/claude_investigation/cpopt reproduce the
 # rounding of this BLASFEO build bit for bit (measured with cpopt/gead_probe.cpp and cpopt/trsm_probe.cpp on commit
 # fb39d77a8c2d87805d38d41635a1402b5bcb9e18, TARGET=X64_AUTOMATIC). With another commit or target, rerun those probes.
+# Pinned to that commit: newer BLASFEO also changed the signatures of blasfeo_drowpe/drowpei/dcolpe/dcolpei, which
+# breaks the Fatrop build.
+ARG BLASFEO_COMMIT=fb39d77a8c2d87805d38d41635a1402b5bcb9e18
 RUN git clone https://github.com/giaf/blasfeo.git && \
+    git -C blasfeo checkout ${BLASFEO_COMMIT} && \
     mkdir blasfeo/build && cd blasfeo/build && \
     cmake .. \
     -DTARGET=X64_AUTOMATIC \
