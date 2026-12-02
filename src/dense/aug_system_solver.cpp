@@ -37,6 +37,8 @@ void AugSystemSolver<DenseType>::register_options(OptionRegistry &registry)
     registry.register_option("linsol_lu_fact_tol", &AugSystemSolver<DenseType>::set_lu_fact_tol,
                              this);
     registry.register_option("linsol_pivot_tol", &AugSystemSolver<DenseType>::set_pivot_tol, this);
+    registry.register_option("linsol_lu_fact_fast", &AugSystemSolver<DenseType>::set_lu_fact_fast,
+                             this);
 }
 
 LinsolReturnFlag AugSystemSolver<DenseType>::solve(const ProblemInfo<DenseType> &info,
@@ -84,7 +86,7 @@ LinsolReturnFlag AugSystemSolver<DenseType>::solve(const ProblemInfo<DenseType> 
 
         // LU factorize the (transposed) equality Jacobian. Pivots are searched in the full
         // nx-column space because there are no controls.
-        lu_fact_transposed(ng, nx + 1, nx, rank_eq_, Ggt_stripe_, Pl_, Pr_, lu_fact_tol_);
+        lu_fact_transposed(ng, nx + 1, nx, rank_eq_, Ggt_stripe_, Pl_, Pr_, lu_fact_tol_, lu_fact_fast_);
         if (rank_eq_ < ng)
             return LinsolReturnFlag::NOFULL_RANK;
 

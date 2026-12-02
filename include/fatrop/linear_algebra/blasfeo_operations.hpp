@@ -352,9 +352,9 @@ namespace fatrop
 
     static inline void lu_fact_transposed(const Index m, const Index n, const Index n_max,
                                           Index &rank, const MatRealView &At, PermutationMatrix &Pl,
-                                          PermutationMatrix &Pr, double tol = 1e-5)
+                                          PermutationMatrix &Pr, double tol = 1e-5, bool fast = false)
     {
-        fatrop_lu_fact_transposed(m, n, n_max, rank, const_cast<MAT *>(&At.mat()), Pl, Pr, tol);
+        fatrop_lu_fact_transposed(m, n, n_max, rank, const_cast<MAT *>(&At.mat()), Pl, Pr, tol, fast);
     }
 }
 

@@ -77,20 +77,52 @@ namespace fatrop
                                           const Index ai, const Index aj, PermutationMatrix &Pl, PermutationMatrix &Pr,
                                           double tol, Index nb_row_perm, Index nb_col_perm);
 
-    // Complete-pivoting, rank-revealing LU of the transposed matrix (see lu_factorization.hpp and lu_cp_kernel.cpp).
+    // Complete-pivoting, rank-revealing LU of the transposed matrix (see lu_factorization.hpp).
     // At step i: pivot = largest |entry| of rows [i, n_max) x cols [i, m) (first in column-major order); stop if it is
     // below tol; swap columns i <-> pivot column over rows [0, n) (Pl[i]) and rows i <-> pivot row over cols [0, m)
     // (Pr[i]); eliminate row i of the columns i+1..m-1 in rows i+1..n-1.
-    // Same pivots and results as the previous scalar implementation (max_el + one blasfeo_dgead per column).
+    // fast = false: scalar reference implementation (max_el + one blasfeo_dgead per column).
+    // fast = true:  vectorized kernel of lu_cp_kernel.cpp, same pivots and (bit-identical) results.
     void fatrop_lu_fact_transposed(const Index m, const Index n, const Index n_max, Index &rank, MAT *At,
-                            PermutationMatrix &Pl, PermutationMatrix &Pr, double tol)
+                            PermutationMatrix &Pl, PermutationMatrix &Pr, double tol, bool fast)
     {
         fatrop_dbg_assert(m >= 0 && "m must be non-negative");
         fatrop_dbg_assert(n >= 0 && "n must be non-negative");
         fatrop_dbg_assert(n_max >= 0 && "n_max must be non-negative");
         fatrop_dbg_assert(tol >= 0 && "tolerance must be non-negative");
-        // nb_row_perm = n, nb_col_perm = m: the swap ranges of the previous implementation
-        fatrop_lu_fact_transposed_kernel(m, n, n_max, rank, At, 0, 0, Pl, Pr, tol, n, m);
+        if (fast)
+        {
+            // nb_row_perm = n, nb_col_perm = m: the swap ranges of the reference implementation
+            fatrop_lu_fact_transposed_kernel(m, n, n_max, rank, At, 0, 0, Pl, Pr, tol, n, m);
+            return;
+        }
+        At->use_dA = 0;
+        Index minmn = std::min(m, n_max);
+        Index j = 0;
+        for (Index i = 0; i < minmn; i++)
+        {
+            std::pair<Index, Index> max_curr = max_el(n_max, m, At, i, i);
+            if (std::abs(blasfeo_matel_wrap(At, max_curr.first, max_curr.second)) < tol)
+            {
+                break;
+            }
+            // switch rows
+            COLSW(n, At, 0, i, At, 0, max_curr.second);
+            // save in permutation vector
+            Pl[i] = max_curr.second;
+            // switch cols
+            ROWSW(m, At, i, 0, At, max_curr.first, 0);
+            // save in permutation vector
+            Pr[i] = max_curr.first;
+            for (Index j = i + 1; j < m; j++)
+            {
+                double Lji = blasfeo_matel_wrap(At, i, j) / blasfeo_matel_wrap(At, i, i);
+                blasfeo_matel_wrap(At, i, j) = Lji;
+                blasfeo_gead_wrap(n - (i + 1), 1, -Lji, At, i + 1, i, At, i + 1, j);
+            }
+            j = i + 1;
+        }
+        rank = j;
     }
     // B <= B + alpha*A^T (B is mxn)
     void fatrop_gead_transposed(Index m, Index n, Scalar alpha, MAT *sA, Index offs_ai,

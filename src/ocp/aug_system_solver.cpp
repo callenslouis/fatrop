@@ -108,6 +108,7 @@ void AugSystemSolver<OcpType>::register_options(OptionRegistry &registry)
     registry.register_option("linsol_perturbed_mode", &AugSystemSolver<OcpType>::set_perturbed_mode, this);
     registry.register_option("linsol_perturbed_mode_param", &AugSystemSolver<OcpType>::set_perturbed_mode_param, this);
     registry.register_option("linsol_lu_fact_tol", &AugSystemSolver<OcpType>::set_lu_fact_tol, this);
+    registry.register_option("linsol_lu_fact_fast", &AugSystemSolver<OcpType>::set_lu_fact_fast, this);
     registry.register_option("linsol_pivot_tol", &AugSystemSolver<OcpType>::set_pivot_tol, this);
     registry.register_option("linsol_diagnostic", &AugSystemSolver<OcpType>::set_diagnostic, this);
     registry.register_option("linsol_increased_accuracy", &AugSystemSolver<OcpType>::set_increased_accuracy, this);
@@ -216,7 +217,7 @@ LinsolReturnFlag AugSystemSolver<OcpType>::solve(const ProblemInfo<OcpType> &inf
             // operations LU_FACT_TRANSPOSE(Ggtstripe[:gamma_k, nu+nx+1], nu max) if(k==K-2)
             // blasfeo_print_dmat(1, gamma_k, Ggt_stripe[0], nu+nx, 0);
             lu_fact_transposed(gamma_k, nu + nx + 1, nu, rank_k, Ggt_stripe[0], Pl[k], Pr[k],
-                               lu_fact_tol);
+                               lu_fact_tol, lu_fact_fast);
 
             rho[k] = rank_k;
             if (gamma_k - rank_k > 0)
@@ -320,7 +321,8 @@ LinsolReturnFlag AugSystemSolver<OcpType>::solve(const ProblemInfo<OcpType> &inf
         {
             getr(gamma_I, nx + 1, Hh[0], 0, 0, HhIt[0], 0, 0); // transposition may be avoided
             // HhIt[0].print();
-            lu_fact_transposed(gamma_I, nx + 1, nx, rankI, HhIt[0], PlI[0], PrI[0], lu_fact_tol);
+            lu_fact_transposed(gamma_I, nx + 1, nx, rankI, HhIt[0], PlI[0], PrI[0], lu_fact_tol,
+                               lu_fact_fast);
             if (rankI < gamma_I)
                 return LinsolReturnFlag::NOFULL_RANK;
             // PpIt_tilde <- Ggt[rankI:nx+1, :rankI] L-T (note that this is slightly different from

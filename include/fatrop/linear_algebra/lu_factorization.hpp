@@ -93,11 +93,14 @@ namespace fatrop
      * @param Pl_p     [out] Left permutation matrix \( P_L \).
      * @param Pr_p     [out] Right permutation matrix \( P_R \).
      * @param tol      [in]  Tolerance for rank determination (default \( 1 \times 10^{-5} \)).
+     * @param fast     [in]  Use the vectorized kernel of lu_cp_kernel.cpp (same pivots and results) instead of
+     *                       the scalar reference implementation (option linsol_lu_fact_fast).
      *
      * @note Ensure \( At \), \( Pl_p \), and \( Pr_p \) are allocated before use.
      */
     void fatrop_lu_fact_transposed(const Index m, const Index n, const Index n_max, Index &rank, MAT *At,
-                            PermutationMatrix &Pl, PermutationMatrix &Pr, double tol = 1e-5);
+                            PermutationMatrix &Pl, PermutationMatrix &Pr, double tol = 1e-5,
+                            bool fast = false);
 
     /**
      * @brief Performs an addition operation with a transposed matrix.

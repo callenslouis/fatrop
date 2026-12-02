@@ -71,6 +71,7 @@ namespace fatrop
         void register_options(OptionRegistry &registry);
 
         void set_lu_fact_tol(const Scalar &value) { lu_fact_tol_ = value; }
+        void set_lu_fact_fast(const bool &value) { lu_fact_fast_ = value; }
         void set_pivot_tol(const Scalar &value) { pivot_tol_ = value; }
 
     private:
@@ -98,6 +99,7 @@ namespace fatrop
 
         Index rank_eq_ = 0;     // Effective rank of the equality Jacobian.
         Scalar lu_fact_tol_ = 1e-5;
+        bool lu_fact_fast_ = false; // vectorized LU kernel (lu_cp_kernel.cpp), same results
         Scalar pivot_tol_ = 1e-8; // inertia detection, see check_reg()
     };
 } // namespace fatrop

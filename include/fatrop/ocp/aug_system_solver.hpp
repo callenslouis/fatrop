@@ -155,6 +155,7 @@ namespace fatrop
         void set_perturbed_mode(const bool &value) { perturbed_mode = value; }
         void set_perturbed_mode_param(const double &value) { perturbed_mode_param = value; }
         void set_lu_fact_tol(const Scalar &value) { lu_fact_tol = value; }
+        void set_lu_fact_fast(const bool &value) { lu_fact_fast = value; }
         void set_pivot_tol(const Scalar &value) { pivot_tol = value; }
         void set_diagnostic(const bool &value) { diagnostic = value; }
         void set_increased_accuracy(const bool &value) { increased_accuracy = value; }
@@ -212,6 +213,7 @@ namespace fatrop
         bool perturbed_mode = false;
         double perturbed_mode_param = 1e-6;
         Scalar lu_fact_tol = 1e-5;
+        bool lu_fact_fast = false; // vectorized LU kernel (lu_cp_kernel.cpp), same results
         // Inertia detection, see check_reg(): a Cholesky pivot counts as zero when
         // l_ii^2 <= pivot_tol * a_ii. Keep this near round-off level: the factored blocks
         // are routinely far more ill-conditioned than 1e8 while still positive definite
