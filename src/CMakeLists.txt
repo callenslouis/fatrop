@@ -1,6 +1,7 @@
 # Define source files for the fatrop library
 set(FATROP_SOURCES
     linear_algebra/lu_factorization.cpp
+    linear_algebra/lu_cp_kernel.cpp
     linear_algebra/vector.cpp
     ocp/aug_system_solver.cpp
     ocp/dims.cpp
@@ -94,6 +95,14 @@ set(FATROP_SOURCES
     graph/ip_algorithm.cpp
     graph/ip_alg_builder.cpp
 )
+
+# The complete-pivoting LU kernel reproduces the rounding of the routine it replaces with explicit fma operations, so the
+# compiler must not contract other multiply-adds in this file. Its vectorized paths need AVX and FMA (__AVX__, __FMA__);
+# without them it falls back to scalar code with a std::fma call per element. Set FATROP_LU_KERNEL_ARCH_FLAGS to an empty
+# string to build a portable library.
+set(FATROP_LU_KERNEL_ARCH_FLAGS "-mavx2;-mfma" CACHE STRING "Extra compile options for linear_algebra/lu_cp_kernel.cpp")
+set_source_files_properties(linear_algebra/lu_cp_kernel.cpp PROPERTIES
+    COMPILE_OPTIONS "-ffp-contract=off;${FATROP_LU_KERNEL_ARCH_FLAGS}")
 
 # Create the fatrop library (shared or static, per BUILD_SHARED_LIBS)
 add_library(fatrop ${FATROP_SOURCES})
