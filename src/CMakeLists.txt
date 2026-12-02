@@ -1,5 +1,6 @@
 # Define source files for the fatrop library
 set(FATROP_SOURCES
+    common/solve_hints.cpp
     linear_algebra/lu_factorization.cpp
     linear_algebra/lu_cp_kernel.cpp
     linear_algebra/trsm_rlnn.cpp

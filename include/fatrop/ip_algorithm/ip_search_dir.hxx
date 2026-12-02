@@ -4,6 +4,7 @@
 #include "fatrop/ip_algorithm/ip_data.hpp"
 #include "fatrop/ip_algorithm/ip_iterate.hpp"
 #include <cmath>
+#include "fatrop/common/solve_hints.hpp"
 
 namespace fatrop
 {
@@ -43,6 +44,7 @@ namespace fatrop
 
         bool solved = false;
         bool first_try_delta_w = true;
+        bool first_solve = true; // later solves are inertia-correction retries: same matrices, other regularization
         LinsolReturnFlag ret;
         while (!solved)
         {
@@ -59,7 +61,10 @@ namespace fatrop
                 rhs_cu_);
             // solve the linear system
             ipdata_->timing_statistics().compute_search_dir.start();
+            hints::kkt_matrices_unchanged = !first_solve;
             ret = linear_solver_->solve_in_place(ls);
+            hints::kkt_matrices_unchanged = false;
+            first_solve = false;
             ipdata_->timing_statistics().compute_search_dir.pause();
             switch (ret)
             {

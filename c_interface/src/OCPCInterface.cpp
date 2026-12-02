@@ -771,6 +771,10 @@ namespace fatrop
             return 1;
         if (n == "linsol_implicit_rhs_fast_path")
             return 2;
+        if (n == "linsol_implicit_phi_dl_route")
+            return 2;
+        if (n == "linsol_implicit_reuse_preprocessing")
+            return 2;
         if (n == "problem_type")
             return 3;
         return -1;

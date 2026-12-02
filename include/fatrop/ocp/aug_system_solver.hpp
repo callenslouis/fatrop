@@ -749,6 +749,16 @@ namespace fatrop
          */
         void set_phi_dl_route(const bool &value) { use_phi_dl_route = value; }
 
+        /**
+         * @brief Reuse the Jacobian part of the preprocessing for inertia-correction retries (option
+         * linsol_implicit_reuse_preprocessing, default true): when the interior-point algorithm refactorizes the same
+         * KKT matrices with another regularization (hints::kkt_matrices_unchanged), the factorization of D, the
+         * transformation of BAbt and the structure checks of the previous factorization are reused. Only when every
+         * stage is structured with a full rank D (the fast solve_rhs path is valid), no stage uses the D_R route and
+         * there is no equality penalty D_eq; the results are bit-identical.
+         */
+        void set_reuse_preprocessing(const bool &value) { use_reuse_preprocessing = value; }
+
         std::chrono::nanoseconds duration_preprocess = std::chrono::nanoseconds(0);
         std::chrono::nanoseconds duration_preprocess_jac = std::chrono::nanoseconds(0);
         std::chrono::nanoseconds duration_preprocess_hess = std::chrono::nanoseconds(0);
@@ -881,6 +891,15 @@ namespace fatrop
         std::vector<MatRealAllocated> BAbt_preprocessed;
         std::vector<VecRealAllocated> v_rhs_dyn;  // dynamics rhs of one stage
         std::vector<VecRealAllocated> v_rhs_ineq; // g_ineq / D_s of one stage
+
+        // reuse of the preprocessing for inertia-correction retries (see set_reuse_preprocessing)
+        bool use_reuse_preprocessing = true;
+        bool reuse_valid = false;                  // the last factorization can be reused
+        std::vector<VecRealAllocated> g_saved_orig; // g of the last factorization (its dynamics rhs is compared)
+        std::vector<VecRealAllocated> g_saved_pre;  // transformed g of the last factorization (dynamics rhs)
+        // PreProcess transforms BAbt out of place (from BAbt_original into BAbt): true when BAbt[k] already holds
+        // valid data (the transformed matrix, or a copy of the original one that is then transformed in place)
+        std::vector<char> babt_ready;
     };
 
 } // namespace fatrop
